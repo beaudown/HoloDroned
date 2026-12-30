@@ -1,6 +1,7 @@
 package com.holodroned.app
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
@@ -17,11 +18,15 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
 import com.google.android.filament.utils.Utils
 import com.holodroned.app.audio.AiBackend
@@ -34,13 +39,23 @@ import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeController
 import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.TravelDirection
 import com.holodroned.app.tracking.EyeTracker
 import com.holodroned.app.tracking.MotionFallback
 import com.holodroned.app.ui.HoloHud
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
+
+private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
+private val KEY_CAST = stringPreferencesKey("cast")
+private val KEY_MODE = stringPreferencesKey("mode")
+private val KEY_QUALITY = stringPreferencesKey("quality")
+private val KEY_WS_URL = stringPreferencesKey("ws_url")
+private const val DEFAULT_WS_URL = "ws://100.80.216.88:8765"
 
 class MainActivity : ComponentActivity() {
 
@@ -54,6 +69,9 @@ class MainActivity : ComponentActivity() {
 
     private var activeMode by mutableStateOf(StageMode.COMPANION)
     private var activeCast by mutableStateOf(CastMember.PIM)
+    private var graphicsQuality by mutableStateOf(GraphicsQuality.BALANCED)
+    private var liveFps by mutableIntStateOf(60)
+    private var savedWsUrl by mutableStateOf(DEFAULT_WS_URL)
     private var duetEnabled by mutableStateOf(false)
     private var turntableEnabled by mutableStateOf(false)
     private var nightLightEnabled by mutableStateOf(false)
@@ -122,13 +140,40 @@ class MainActivity : ComponentActivity() {
             surfaceView = surfaceView,
             hingeStateProvider = { hingeController.state.value },
             tiltEyeProvider = { neutral -> motionFallback.tiltEye(neutral) },
-            voiceAudio = voiceAudio
+            voiceAudio = voiceAudio,
+            onFpsSample = { fps -> runOnUiThread { liveFps = fps } }
         )
         remoteBridge = RemoteBridge(renderer, hingeController, voiceAudio)
-        remoteBridge.connect("ws://100.80.216.88:8765")
+
+        // Restore persisted Cast, StageMode, GraphicsQuality, and MCP WebSocket URL
+        lifecycleScope.launch {
+            val prefs = runCatching { holoPrefs.data.first() }.getOrNull()
+            val restoredCast = prefs?.get(KEY_CAST)?.let { runCatching { CastMember.valueOf(it) }.getOrNull() }
+            val restoredMode = prefs?.get(KEY_MODE)?.let { runCatching { StageMode.valueOf(it) }.getOrNull() }
+            val restoredQuality = prefs?.get(KEY_QUALITY)?.let { runCatching { GraphicsQuality.valueOf(it) }.getOrNull() }
+            val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
+
+            if (restoredCast != null && restoredCast != activeCast) {
+                activeCast = restoredCast
+                renderer.selectCastMember(restoredCast)
+            }
+            if (restoredMode != null) {
+                activeMode = restoredMode
+                renderer.stageMode = restoredMode
+                if (restoredMode == StageMode.REAL_OBJECT) {
+                    lowerLockout = true
+                    renderer.lowerTouchLockout = true
+                }
+            }
+            if (restoredQuality != null) {
+                graphicsQuality = restoredQuality
+                renderer.setGraphicsQuality(restoredQuality)
+            }
+            savedWsUrl = restoredUrl
+            remoteBridge.connect(restoredUrl)
+        }
 
         surfaceView.setOnTouchListener { v, ev ->
-            // Respect Duorama lower-half touch lockout when a physical object sits on the bottom screen
             if (lowerLockout && ev.y > v.height * hingeController.state.value.splitRatio) {
                 return@setOnTouchListener true
             }
@@ -165,6 +210,9 @@ class MainActivity : ComponentActivity() {
                         hinge = hinge,
                         activeMode = activeMode,
                         activeCast = activeCast,
+                        graphicsQuality = graphicsQuality,
+                        liveFps = liveFps,
+                        savedWsUrl = savedWsUrl,
                         duetEnabled = duetEnabled,
                         turntableEnabled = turntableEnabled,
                         nightLightEnabled = nightLightEnabled,
@@ -185,8 +233,16 @@ class MainActivity : ComponentActivity() {
                         onSelectMode = {
                             activeMode = it; renderer.stageMode = it
                             if (it == StageMode.REAL_OBJECT) { lowerLockout = true; renderer.lowerTouchLockout = true }
+                            savePref(KEY_MODE, it.name)
                         },
-                        onSelectCast = { activeCast = it; renderer.selectCastMember(it) },
+                        onSelectCast = {
+                            activeCast = it; renderer.selectCastMember(it)
+                            savePref(KEY_CAST, it.name)
+                        },
+                        onSelectQuality = {
+                            graphicsQuality = it; renderer.setGraphicsQuality(it)
+                            savePref(KEY_QUALITY, it.name)
+                        },
                         onToggleDuet = { duetEnabled = it; renderer.setDuet(it) },
                         onToggleTurntable = { turntableEnabled = it; renderer.turntableEnabled = it },
                         onToggleNightLight = { nightLightEnabled = it; renderer.nightLightEnabled = it },
@@ -210,7 +266,11 @@ class MainActivity : ComponentActivity() {
                         onSelectVoiceSource = { voiceSource = it; voiceAudio.voiceSource = it },
                         onSelectAiBackend = { aiBackend = it; voiceAudio.aiBackend = it },
                         onPushToTalk = { voiceAudio.startListening() },
-                        onConnectMcp = { remoteBridge.connect(it) },
+                        onConnectMcp = {
+                            savedWsUrl = it
+                            savePref(KEY_WS_URL, it)
+                            remoteBridge.connect(it)
+                        },
                         onDisconnectMcp = { remoteBridge.disconnect() },
                         onCalibrationChange = { hingeController.setCalibrationOffset(it) },
                         onSimAngleChange = { hingeController.setSimulatedAngle(it) },
@@ -219,6 +279,12 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun savePref(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: String) {
+        lifecycleScope.launch {
+            runCatching { holoPrefs.edit { it[key] = value } }
         }
     }
 
