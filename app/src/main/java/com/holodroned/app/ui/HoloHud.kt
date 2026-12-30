@@ -55,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,6 +77,7 @@ import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeState
 import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.TravelDirection
 
@@ -97,13 +99,16 @@ private val MutedText = Color(0xFF94A3B8)
 /**
  * Streamlined Glassmorphic Foldable HUD.
  * Features an always-ready quick action rail above the hinge plus an animated
- * segmented drawer with 2-column visual cards for rapid thumb navigation.
+ * segmented drawer with 2-column visual cards and live graphics quality/FPS controls.
  */
 @Composable
 fun HoloHud(
     hinge: HingeState,
     activeMode: StageMode,
     activeCast: CastMember,
+    graphicsQuality: GraphicsQuality,
+    liveFps: Int,
+    savedWsUrl: String,
     duetEnabled: Boolean,
     turntableEnabled: Boolean,
     nightLightEnabled: Boolean,
@@ -123,6 +128,7 @@ fun HoloHud(
     trackingSource: TrackingSource,
     onSelectMode: (StageMode) -> Unit,
     onSelectCast: (CastMember) -> Unit,
+    onSelectQuality: (GraphicsQuality) -> Unit,
     onToggleDuet: (Boolean) -> Unit,
     onToggleTurntable: (Boolean) -> Unit,
     onToggleNightLight: (Boolean) -> Unit,
@@ -149,7 +155,8 @@ fun HoloHud(
     var showDrawer by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSeamGuide by remember { mutableStateOf(false) }
-    var wsUrl by remember { mutableStateOf("ws://100.80.216.88:8765") }
+    var wsUrl by remember { mutableStateOf(savedWsUrl) }
+    LaunchedEffect(savedWsUrl) { if (savedWsUrl.isNotBlank()) wsUrl = savedWsUrl }
 
     val castList = CastMember.entries
     val castIdx = castList.indexOf(activeCast)
@@ -203,7 +210,7 @@ fun HoloHud(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "HOLODRONED • ${hinge.angleDegrees.toInt()}° • ${activeMode.label}",
+                    text = "HOLODRONED • ${hinge.angleDegrees.toInt()}° • ${liveFps} FPS • ${activeMode.label}",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -278,7 +285,6 @@ fun HoloHud(
                     .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
                     .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
-                // Fast Cast Cycle: < [Dot] Name >
                 IconButton(
                     onClick = { onSelectCast(castList[(castIdx - 1 + castList.size) % castList.size]) },
                     modifier = Modifier.size(32.dp)
@@ -358,7 +364,7 @@ fun HoloHud(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Full-width Segmented Pill Navigation Bar (zero awkward scrolling)
+                // Full-width Segmented Pill Navigation Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -412,7 +418,6 @@ fun HoloHud(
                     when (HudTab.entries[selectedTab]) {
                         HudTab.CAST -> {
                             Text("Select Holographic Character", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            // 2-Column visual cast grid with live color swatches
                             castList.chunked(2).forEach { pair ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -434,7 +439,6 @@ fun HoloHud(
                                                 modifier = Modifier.padding(10.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                // Dual-tone body + accent swatch
                                                 Box(
                                                     modifier = Modifier
                                                         .size(30.dp)
@@ -480,6 +484,38 @@ fun HoloHud(
                         }
 
                         HudTab.STAGE -> {
+                            Text("Graphics Fidelity & Efficiency (Dynamic Res)", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GraphicsQuality.entries.forEach { q ->
+                                    val selected = q == graphicsQuality
+                                    Surface(
+                                        onClick = { onSelectQuality(q) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) Color(0xFF172B47) else GlassCardBg,
+                                        border = BorderStroke(
+                                            width = if (selected) 1.5.dp else 1.dp,
+                                            color = if (selected) CyanGlow else Color(0x22FFFFFF)
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = q.label,
+                                                color = if (selected) CyanGlow else Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Text("Dance Choreography", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             Row(
                                 Modifier.horizontalScroll(rememberScrollState()),
@@ -538,7 +574,7 @@ fun HoloHud(
                             Text("Stage Experience Mode", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             val modeSubtitles = mapOf(
                                 StageMode.COMPANION to "Interactive holographic buddy",
-                                StageMode.REAL_OBJECT to "Lower screen locked for objects",
+                                StageMode.REAL_OBJECT to "Speed streaks + lower touch lock",
                                 StageMode.FOCUS to "Calm desk timer & nap mode",
                                 StageMode.MODEL_VIEWER to "Inspect custom 3D GLB models"
                             )
