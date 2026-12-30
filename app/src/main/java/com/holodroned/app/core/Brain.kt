@@ -45,7 +45,7 @@ enum class Act(val durationSec: Float) {
     APPEAR(0.85f),
     CHEER(1.45f),
     OFFER(1.35f),
-    LISTEN(15.0f),
+    LISTEN(20.0f),
     THINK(15.0f),
     NAP(1500.0f)
 }
@@ -210,14 +210,6 @@ class Brain(seed: Long = 7L) {
             raw.bob += pulse * 0.014f
         }
 
-        // Live microphone reactivity when user speaks
-        if (listenAmplitude > 0.03f) {
-            val mic = listenAmplitude.coerceIn(0f, 1f)
-            raw.headRoll += mic * 0.14f
-            raw.lean += mic * 0.08f
-            raw.bob += mic * 0.008f
-        }
-
         // Active gesture with smooth cubic envelope
         activeAct?.let { act ->
             val elapsed = (tSec - actStartSec).toFloat()
@@ -257,15 +249,37 @@ class Brain(seed: Long = 7L) {
                         raw.headPitch -= 0.40f * inOut; raw.lean -= 0.10f * inOut
                     }
                     Act.LISTEN -> {
-                        raw.lean += 0.14f * inOut
-                        raw.headRoll += 0.18f * inOut
-                        raw.eyesOpen = 1.08f
+                        val enter = smoothStep(min(1f, elapsed * 3.8f))
+                        val mic = listenAmplitude.coerceIn(0f, 1f)
+                        // Dramatic attentive hover + forward lean toward the viewer
+                        raw.floatY += (0.022f + sin(elapsed * 3.4f) * 0.008f + mic * 0.016f) * enter
+                        raw.lean = (0.30f + mic * 0.10f) * enter
+                        // Cupping right hand up toward ear while steadying left arm
+                        raw.armPlus = (2.15f + mic * 0.18f) * enter
+                        raw.swingPlus = (-0.58f + sin(elapsed * 4.2f) * 0.08f) * enter
+                        raw.armMinus = (0.42f + mic * 0.20f) * enter
+                        raw.swingMinus = (0.18f) * enter
+                        // Expressive attentive head tilt + voice-reactive micro-nods
+                        raw.headRoll = (0.28f + sin(elapsed * 2.1f) * 0.06f - mic * 0.10f) * enter
+                        raw.headPitch = (-0.10f + sin(elapsed * 7.5f) * 0.08f * mic + mic * 0.16f) * enter
+                        raw.twist = (-0.16f) * enter
+                        // Wide attentive glowing eyes + subtle live sound bounce
+                        raw.eyesOpen = 1.20f + mic * 0.18f
+                        raw.squash += mic * 0.065f
+                        raw.bob += mic * 0.018f
+                        raw.talkOpen = 0.12f + mic * 0.45f
                     }
                     Act.THINK -> {
-                        raw.headYaw = 0.35f * inOut
-                        raw.headPitch = 0.22f * inOut
-                        raw.roll += sin(elapsed * 2.2f) * 0.07f * inOut
-                        raw.armPlus = 0.75f * inOut
+                        val enter = smoothStep(min(1f, elapsed * 3.2f))
+                        raw.floatY += (0.030f + sin(elapsed * 2.6f) * 0.010f) * enter
+                        raw.headYaw = (0.32f + sin(elapsed * 1.4f) * 0.15f) * enter
+                        raw.headPitch = (-0.18f + cos(elapsed * 1.8f) * 0.08f) * enter
+                        raw.headRoll = (-0.18f) * enter
+                        raw.roll += sin(elapsed * 2.2f) * 0.09f * enter
+                        raw.armPlus = 1.55f * enter
+                        raw.swingPlus = -0.88f * enter
+                        raw.armMinus = 0.35f * enter
+                        raw.eyesOpen = 0.72f
                     }
                     Act.NAP -> {
                         raw.eyesOpen = 0.08f
