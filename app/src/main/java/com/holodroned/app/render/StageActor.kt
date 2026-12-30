@@ -4,6 +4,7 @@ import android.opengl.Matrix
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.Material
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Scene
 import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.FilamentAsset
@@ -20,14 +21,14 @@ enum class CastMember(
     val bodyRgb: FloatArray,
     val accentRgb: FloatArray
 ) {
-    PIM("Pim (Robot)", DanceStyle.ROBOT, 1.25f, floatArrayOf(0.86f, 0.90f, 0.95f), floatArrayOf(0.0f, 0.90f, 1.0f)),
-    JUNI("Juni (Fox)", DanceStyle.BOUNCE, 1.10f, floatArrayOf(0.92f, 0.45f, 0.22f), floatArrayOf(0.98f, 0.93f, 0.84f)),
-    MOSSY("Mossy (Sprite)", DanceStyle.SWAY, 0.90f, floatArrayOf(0.32f, 0.68f, 0.36f), floatArrayOf(0.65f, 0.90f, 0.45f)),
-    ODETTE("Odette (Dancer)", DanceStyle.SPIN, 1.35f, floatArrayOf(0.95f, 0.66f, 0.78f), floatArrayOf(1.0f, 0.88f, 0.92f)),
-    COSMO("Cosmo (Astro)", DanceStyle.FLOAT, 1.00f, floatArrayOf(0.92f, 0.94f, 0.98f), floatArrayOf(1.0f, 0.52f, 0.15f)),
-    TUCK("Tuck (Penguin)", DanceStyle.BOUNCE, 1.50f, floatArrayOf(0.18f, 0.22f, 0.30f), floatArrayOf(1.0f, 0.64f, 0.14f)),
-    KUMO("Kumo (Cloud)", DanceStyle.FLOAT, 0.80f, floatArrayOf(0.96f, 0.98f, 1.00f), floatArrayOf(0.55f, 0.82f, 1.0f)),
-    LUMEN("Lumen (Lantern)", DanceStyle.SWAY, 1.15f, floatArrayOf(1.00f, 0.78f, 0.36f), floatArrayOf(1.0f, 0.68f, 0.22f))
+    PIM("Pim (Robot)", DanceStyle.ROBOT, 1.25f, floatArrayOf(0.84f, 0.89f, 0.96f), floatArrayOf(0.0f, 0.90f, 1.0f)),
+    JUNI("Juni (Fox)", DanceStyle.BOUNCE, 1.10f, floatArrayOf(0.94f, 0.44f, 0.20f), floatArrayOf(1.0f, 0.86f, 0.56f)),
+    MOSSY("Mossy (Sprite)", DanceStyle.SWAY, 0.90f, floatArrayOf(0.28f, 0.70f, 0.38f), floatArrayOf(0.56f, 1.0f, 0.44f)),
+    ODETTE("Odette (Dancer)", DanceStyle.SPIN, 1.35f, floatArrayOf(0.96f, 0.64f, 0.80f), floatArrayOf(1.0f, 0.84f, 0.96f)),
+    COSMO("Cosmo (Astro)", DanceStyle.FLOAT, 1.00f, floatArrayOf(0.92f, 0.95f, 1.00f), floatArrayOf(1.0f, 0.50f, 0.14f)),
+    TUCK("Tuck (Penguin)", DanceStyle.BOUNCE, 1.50f, floatArrayOf(0.16f, 0.20f, 0.30f), floatArrayOf(1.0f, 0.64f, 0.14f)),
+    KUMO("Kumo (Cloud)", DanceStyle.FLOAT, 0.80f, floatArrayOf(0.96f, 0.98f, 1.00f), floatArrayOf(0.42f, 0.82f, 1.0f)),
+    LUMEN("Lumen (Lantern)", DanceStyle.SWAY, 1.15f, floatArrayOf(1.00f, 0.76f, 0.32f), floatArrayOf(1.0f, 0.64f, 0.18f))
 }
 
 interface StageActor {
@@ -42,7 +43,8 @@ interface StageActor {
 }
 
 /**
- * Tinyfolk's 8-node procedural puppet with real Filament geometry attached to every limb.
+ * High-detail procedural holographic figurine built from beveled boxes, smooth spheres,
+ * glossy visor faceplate, HDR-bloom glowing core/eyes/mouth, and custom character accessories.
  */
 class ProceduralPuppetActor(
     private val engine: Engine,
@@ -50,11 +52,11 @@ class ProceduralPuppetActor(
     private val meshFactory: MeshFactory,
     clayMaterial: Material?,
     val member: CastMember = CastMember.PIM,
-    private val baseScale: Float = 0.064f
+    private val baseScale: Float = 0.068f
 ) : StageActor {
     override val name: String = member.displayName
     override val kind: String = "puppet"
-    override val headHeight: Float = 0.72f
+    override val headHeight: Float = 0.74f
 
     private val em = EntityManager.get()
     private val tm = engine.transformManager
@@ -70,6 +72,7 @@ class ProceduralPuppetActor(
     private val legMinusEntity: Int = createNode()
     private val eyeLeftEntity: Int = createNode()
     private val eyeRightEntity: Int = createNode()
+    private val mouthEntity: Int = createNode()
 
     private val mat = FloatArray(16)
 
@@ -88,28 +91,120 @@ class ProceduralPuppetActor(
         tm.setParent(tm.getInstance(legMinusEntity), moverI)
         tm.setParent(tm.getInstance(eyeLeftEntity), headI)
         tm.setParent(tm.getInstance(eyeRightEntity), headI)
+        tm.setParent(tm.getInstance(mouthEntity), headI)
 
         if (clayMaterial != null) {
             val bodyMat = clayMaterial.createInstance().apply {
                 setParameter("baseColor", member.bodyRgb[0], member.bodyRgb[1], member.bodyRgb[2], 1f)
-                setParameter("roughness", 0.55f)
-                setParameter("metallic", 0.08f)
+                setParameter("roughness", 0.28f)
+                setParameter("metallic", 0.18f)
                 setParameter("emissiveColor", 0f, 0f, 0f, 0f)
             }
-            val accentMat = clayMaterial.createInstance().apply {
-                setParameter("baseColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 1f)
-                setParameter("roughness", 0.35f)
-                setParameter("metallic", 0.1f)
-                setParameter("emissiveColor", member.accentRgb[0] * 0.4f, member.accentRgb[1] * 0.4f, member.accentRgb[2] * 0.4f, 1f)
+            val trimMat = clayMaterial.createInstance().apply {
+                setParameter("baseColor", member.bodyRgb[0] * 0.55f, member.bodyRgb[1] * 0.55f, member.bodyRgb[2] * 0.62f, 1f)
+                setParameter("roughness", 0.22f)
+                setParameter("metallic", 0.55f)
+                setParameter("emissiveColor", 0f, 0f, 0f, 0f)
             }
-            attachBox(bodyEntity, bodyMat, 0f, 0.33f, 0f, 0.32f, 0.32f, 0.24f)
-            attachBox(headEntity, bodyMat, 0f, 0.20f, 0f, 0.36f, 0.32f, 0.32f)
-            attachBox(eyeLeftEntity, accentMat, -0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f, castShadows = false)
-            attachBox(eyeRightEntity, accentMat, 0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f, castShadows = false)
-            attachBox(armPlusEntity, bodyMat, 0.06f, -0.10f, 0f, 0.09f, 0.24f, 0.09f)
-            attachBox(armMinusEntity, bodyMat, -0.06f, -0.10f, 0f, 0.09f, 0.24f, 0.09f)
-            attachBox(legPlusEntity, bodyMat, 0f, -0.08f, 0f, 0.10f, 0.17f, 0.11f)
-            attachBox(legMinusEntity, bodyMat, 0f, -0.08f, 0f, 0.10f, 0.17f, 0.11f)
+            val visorMat = clayMaterial.createInstance().apply {
+                setParameter("baseColor", 0.04f, 0.06f, 0.10f, 1f)
+                setParameter("roughness", 0.08f)
+                setParameter("metallic", 0.65f)
+                setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+            }
+            val glowMat = clayMaterial.createInstance().apply {
+                setParameter("baseColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 1f)
+                setParameter("roughness", 0.18f)
+                setParameter("metallic", 0.05f)
+                setParameter("emissiveColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 2.4f)
+            }
+
+            // Sculpted beveled torso + metallic collar + glowing holographic chest core
+            attachMesh(bodyEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, 0.33f, 0f, 0.33f, 0.32f, 0.24f)
+            attachMesh(bodyEntity, trimMat, MeshKind.CYLINDER, 0f, 0.495f, 0f, 0.14f, 0.04f, 0.14f)
+            attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, 0.35f, 0.118f, 0.095f, 0.095f, 0.035f, castShadows = false)
+
+            // Sculpted beveled head + sleek glossy visor face-plate
+            attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, 0.21f, 0f, 0.38f, 0.33f, 0.33f)
+            attachMesh(headEntity, visorMat, MeshKind.ROUNDED_BOX, 0f, 0.215f, 0.135f, 0.30f, 0.19f, 0.085f, castShadows = false)
+
+            // Expressive glowing spherical eyes + audio-reactive mouth equalizer bar
+            attachMesh(eyeLeftEntity, glowMat, MeshKind.SPHERE, -0.075f, 0.235f, 0.182f, 0.062f, 0.074f, 0.026f, castShadows = false)
+            attachMesh(eyeRightEntity, glowMat, MeshKind.SPHERE, 0.075f, 0.235f, 0.182f, 0.062f, 0.074f, 0.026f, castShadows = false)
+            attachMesh(mouthEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0.155f, 0.180f, 0.075f, 0.022f, 0.020f, castShadows = false)
+
+            // Articulated spherical shoulder joints + beveled arms + rounded hands
+            attachMesh(armPlusEntity, trimMat, MeshKind.SPHERE, 0.01f, 0.01f, 0f, 0.095f, 0.095f, 0.095f)
+            attachMesh(armPlusEntity, bodyMat, MeshKind.ROUNDED_BOX, 0.055f, -0.105f, 0f, 0.088f, 0.22f, 0.088f)
+            attachMesh(armPlusEntity, trimMat, MeshKind.SPHERE, 0.055f, -0.22f, 0f, 0.078f, 0.078f, 0.078f)
+
+            attachMesh(armMinusEntity, trimMat, MeshKind.SPHERE, -0.01f, 0.01f, 0f, 0.095f, 0.095f, 0.095f)
+            attachMesh(armMinusEntity, bodyMat, MeshKind.ROUNDED_BOX, -0.055f, -0.105f, 0f, 0.088f, 0.22f, 0.088f)
+            attachMesh(armMinusEntity, trimMat, MeshKind.SPHERE, -0.055f, -0.22f, 0f, 0.078f, 0.078f, 0.078f)
+
+            // Rounded legs + boots
+            attachMesh(legPlusEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, -0.075f, 0f, 0.098f, 0.16f, 0.105f)
+            attachMesh(legPlusEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, -0.155f, 0.022f, 0.106f, 0.055f, 0.145f)
+
+            attachMesh(legMinusEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, -0.075f, 0f, 0.098f, 0.16f, 0.105f)
+            attachMesh(legMinusEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, -0.155f, 0.022f, 0.106f, 0.055f, 0.145f)
+
+            // Character-specific signature silhouette accessories
+            attachCharacterSignature(bodyMat, trimMat, glowMat)
+        }
+    }
+
+    private enum class MeshKind { BOX, ROUNDED_BOX, SPHERE, CYLINDER, TORUS }
+
+    private fun attachCharacterSignature(bodyMat: MaterialInstance, trimMat: MaterialInstance, glowMat: MaterialInstance) {
+        when (member) {
+            CastMember.PIM -> {
+                // Sleek antenna + glowing orb + side ear pods
+                attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0f, 0.42f, 0f, 0.024f, 0.11f, 0.024f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.49f, 0f, 0.068f, 0.068f, 0.068f, castShadows = false)
+                attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0.20f, 0.22f, 0f, 0.05f, 0.09f, 0.09f)
+                attachMesh(headEntity, trimMat, MeshKind.CYLINDER, -0.20f, 0.22f, 0f, 0.05f, 0.09f, 0.09f)
+            }
+            CastMember.JUNI -> {
+                // Twin fox ears + fluffy tail
+                attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, -0.12f, 0.41f, 0f, 0.085f, 0.15f, 0.075f)
+                attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, 0.12f, 0.41f, 0f, 0.085f, 0.15f, 0.075f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.12f, 0.41f, 0.032f, 0.042f, 0.08f, 0.024f, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.12f, 0.41f, 0.032f, 0.042f, 0.08f, 0.024f, castShadows = false)
+                attachMesh(bodyEntity, bodyMat, MeshKind.SPHERE, 0f, 0.24f, -0.18f, 0.16f, 0.14f, 0.22f)
+            }
+            CastMember.MOSSY -> {
+                // Glowing forest sprout
+                attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0f, 0.41f, 0f, 0.026f, 0.10f, 0.026f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.055f, 0.47f, 0f, 0.11f, 0.055f, 0.065f, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.055f, 0.48f, 0f, 0.11f, 0.055f, 0.065f, castShadows = false)
+            }
+            CastMember.ODETTE -> {
+                // Floating luminous dancer halo crown
+                attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, 0.44f, 0f, 0.34f, 0.34f, 0.34f, castShadows = false)
+            }
+            CastMember.COSMO -> {
+                // Astronaut jetpack + thruster orbs
+                attachMesh(bodyEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, 0.34f, -0.16f, 0.24f, 0.26f, 0.12f)
+                attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, -0.065f, 0.20f, -0.16f, 0.065f, 0.065f, 0.065f, castShadows = false)
+                attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0.065f, 0.20f, -0.16f, 0.065f, 0.065f, 0.065f, castShadows = false)
+            }
+            CastMember.TUCK -> {
+                // Penguin beak + glowing bowtie
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.19f, 0.20f, 0.08f, 0.048f, 0.075f, castShadows = false)
+                attachMesh(bodyEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0.46f, 0.13f, 0.12f, 0.042f, 0.03f, castShadows = false)
+            }
+            CastMember.KUMO -> {
+                // Floating cloud puffs on head
+                attachMesh(headEntity, bodyMat, MeshKind.SPHERE, -0.10f, 0.40f, 0f, 0.16f, 0.13f, 0.15f)
+                attachMesh(headEntity, bodyMat, MeshKind.SPHERE, 0.0f, 0.43f, 0f, 0.19f, 0.15f, 0.17f)
+                attachMesh(headEntity, bodyMat, MeshKind.SPHERE, 0.10f, 0.40f, 0f, 0.16f, 0.13f, 0.15f)
+            }
+            CastMember.LUMEN -> {
+                // Radiant lantern flame orb + golden halo
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.45f, 0f, 0.12f, 0.15f, 0.12f, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, 0.43f, 0f, 0.30f, 0.30f, 0.30f, castShadows = false)
+            }
         }
     }
 
@@ -120,8 +215,25 @@ class ProceduralPuppetActor(
         return e
     }
 
-    private fun attachBox(parent: Int, matInst: com.google.android.filament.MaterialInstance, tx: Float, ty: Float, tz: Float, sx: Float, sy: Float, sz: Float, castShadows: Boolean = true) {
-        val e = meshFactory.createBoxEntity(matInst, castShadows = castShadows)
+    private fun attachMesh(
+        parent: Int,
+        matInst: MaterialInstance,
+        kind: MeshKind,
+        tx: Float,
+        ty: Float,
+        tz: Float,
+        sx: Float,
+        sy: Float,
+        sz: Float,
+        castShadows: Boolean = true
+    ) {
+        val e = when (kind) {
+            MeshKind.BOX -> meshFactory.createBoxEntity(matInst, castShadows = castShadows)
+            MeshKind.ROUNDED_BOX -> meshFactory.createRoundedBoxEntity(matInst, castShadows = castShadows)
+            MeshKind.SPHERE -> meshFactory.createSphereEntity(matInst, castShadows = castShadows)
+            MeshKind.CYLINDER -> meshFactory.createCylinderEntity(matInst, castShadows = castShadows)
+            MeshKind.TORUS -> meshFactory.createTorusEntity(matInst, castShadows = castShadows)
+        }
         ownedEntities += e
         tm.setParent(tm.getInstance(e), tm.getInstance(parent))
         Matrix.setIdentityM(mat, 0)
@@ -141,13 +253,19 @@ class ProceduralPuppetActor(
         setTrs(bodyEntity, 0f, pose.bob, 0f, pose.lean, pose.twist, pose.roll,
             1f + pose.squash * 0.6f, 1f - pose.squash, 1f + pose.squash * 0.6f)
         setTrs(headEntity, 0f, 0.50f, 0f, pose.headPitch, pose.headYaw, pose.headRoll, 1f, 1f, 1f)
-        setTrs(armPlusEntity, 0.20f, 0.43f, 0f, pose.swingPlus, 0f, pose.armPlus, 1f, 1f, 1f)
-        setTrs(armMinusEntity, -0.20f, 0.43f, 0f, pose.swingMinus, 0f, -pose.armMinus, 1f, 1f, 1f)
+        setTrs(armPlusEntity, 0.21f, 0.43f, 0f, pose.swingPlus, 0f, pose.armPlus, 1f, 1f, 1f)
+        setTrs(armMinusEntity, -0.21f, 0.43f, 0f, pose.swingMinus, 0f, -pose.armMinus, 1f, 1f, 1f)
         setTrs(legPlusEntity, 0.085f, 0.17f, 0f, pose.legPlus, 0f, 0f, 1f, 1f, 1f)
         setTrs(legMinusEntity, -0.085f, 0.17f, 0f, -pose.legMinus, 0f, 0f, 1f, 1f, 1f)
+
         val eyeSy = max(0.08f, pose.eyesOpen)
         setTrs(eyeLeftEntity, 0f, 0f, 0f, 0f, 0f, 0f, 1f, eyeSy, 1f)
         setTrs(eyeRightEntity, 0f, 0f, 0f, 0f, 0f, 0f, 1f, eyeSy, 1f)
+
+        // Audio-reactive glowing mouth bar
+        val mouthSx = 0.85f + pose.talkOpen * 0.55f
+        val mouthSy = 0.55f + pose.talkOpen * 1.9f
+        setTrs(mouthEntity, 0f, 0f, 0f, 0f, 0f, 0f, mouthSx, mouthSy, 1f)
     }
 
     private fun setTrs(e: Int, tx: Float, ty: Float, tz: Float, rx: Float, ry: Float, rz: Float, sx: Float, sy: Float, sz: Float) {
@@ -177,10 +295,10 @@ class GltfModelActor(
     private val scene: Scene,
     override val name: String,
     glbBytes: ByteBuffer,
-    private val targetHeightMeters: Float = 0.064f
+    private val targetHeightMeters: Float = 0.068f
 ) : StageActor {
     override val kind: String = "glb"
-    override val headHeight: Float = 0.72f
+    override val headHeight: Float = 0.74f
 
     private val em = EntityManager.get()
     private val tm = engine.transformManager
