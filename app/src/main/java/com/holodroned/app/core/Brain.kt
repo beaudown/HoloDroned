@@ -32,10 +32,10 @@ data class Pose(
 
 enum class Act(val durationSec: Float) {
     WAVE(2.3f),
-    GIGGLE(0.9f),
-    APPEAR(0.8f),
-    CHEER(1.4f),
-    OFFER(1.3f),
+    GIGGLE(0.95f),
+    APPEAR(0.85f),
+    CHEER(1.45f),
+    OFFER(1.35f),
     LISTEN(15.0f),
     THINK(15.0f),
     NAP(1500.0f)
@@ -52,16 +52,38 @@ enum class DanceStyle(val label: String) {
 
 data class LookTarget(val yaw: Float, val pitch: Float)
 
+/**
+ * Character brain with full-body critically damped spring smoothing so every
+ * gesture, dance transition, blink, and idle shift flows at 120fps without snapping.
+ */
 class Brain(seed: Long = 7L) {
     companion object {
         const val MAX_YAW = 1.0f
         const val MAX_PITCH = 0.85f
     }
 
-    private val headYaw = Spring1(0f, 10f)
-    private val headPitch = Spring1(0f, 10f)
-    private val facingSpring = Spring1(0f, 4f)
-    private val danceAmount = Spring1(0f, 3f)
+    private val headYaw = Spring1(0f, 11f)
+    private val headPitch = Spring1(0f, 11f)
+    private val headRoll = Spring1(0f, 12f)
+    private val facingSpring = Spring1(0f, 4.5f)
+    private val danceAmount = Spring1(0f, 3.8f)
+
+    // Full-body motion springs for buttery transitions
+    private val hopSpring = Spring1(0f, 18f)
+    private val floatSpring = Spring1(0f, 8f)
+    private val bobSpring = Spring1(0f, 14f)
+    private val squashSpring = Spring1(0f, 16f)
+    private val leanSpring = Spring1(0f, 11f)
+    private val twistSpring = Spring1(0f, 11f)
+    private val rollSpring = Spring1(0f, 11f)
+    private val armPlusSpring = Spring1(0f, 14f)
+    private val armMinusSpring = Spring1(0f, 14f)
+    private val swingPlusSpring = Spring1(0f, 15f)
+    private val swingMinusSpring = Spring1(0f, 15f)
+    private val legPlusSpring = Spring1(0f, 14f)
+    private val legMinusSpring = Spring1(0f, 14f)
+    private val eyesSpring = Spring1(1f, 24f)
+    private val talkSpring = Spring1(0f, 22f)
 
     private var rngState: Long = seed or 1L
     private var nextBlink = 1.5
@@ -82,6 +104,11 @@ class Brain(seed: Long = 7L) {
         return ((x * 2685821657736338717L) ushr 40).toFloat() / (1L shl 24).toFloat()
     }
 
+    private fun smoothStep(x: Float): Float {
+        val c = x.coerceIn(0f, 1f)
+        return c * c * (3f - 2f * c)
+    }
+
     fun trigger(act: Act, tSec: Double) {
         if (act == Act.GIGGLE && (activeAct == Act.WAVE || activeAct == Act.APPEAR)) return
         activeAct = act
@@ -92,8 +119,8 @@ class Brain(seed: Long = 7L) {
 
     fun appearScale(tSec: Double): Float {
         if (activeAct != Act.APPEAR) return 1f
-        val u = ((tSec - actStartSec) / 0.55).toFloat().coerceIn(0f, 1f)
-        return 1f - 2f.pow(-9f * u) * cos(u * PI.toFloat() * 2.6f)
+        val u = ((tSec - actStartSec) / 0.58).toFloat().coerceIn(0f, 1f)
+        return 1f - 2f.pow(-8.5f * u) * cos(u * PI.toFloat() * 2.4f)
     }
 
     fun step(
@@ -104,20 +131,29 @@ class Brain(seed: Long = 7L) {
         beat: Float?,
         talkAmplitude: Float = 0f
     ): Pose {
-        val p = Pose()
+        val raw = Pose()
         val twoPi = 2f * PI.toFloat()
 
-        // Breathing
-        val breath = sin((tSec * twoPi / 3.6).toFloat())
-        p.squash = breath * 0.012f
-        p.bob = breath * 0.004f
+        // Organic breathing + subtle idle weight shift and micro-arm sway
+        val breath = sin((tSec * twoPi / 3.4).toFloat())
+        val swaySlow = sin((tSec * twoPi / 6.2).toFloat())
+        raw.squash = breath * 0.015f
+        raw.bob = breath * 0.005f
+        raw.roll = swaySlow * 0.025f
+        raw.twist = sin((tSec * twoPi / 8.5).toFloat()) * 0.035f
+        raw.armPlus = 0.08f + breath * 0.04f
+        raw.armMinus = 0.08f + breath * 0.04f
+        raw.swingPlus = swaySlow * 0.05f
+        raw.swingMinus = -swaySlow * 0.05f
 
-        // Blinking
+        // Smooth organic blinking
         if (blinkStart == null && tSec >= nextBlink) blinkStart = tSec
         blinkStart?.let { bs ->
             val bt = (tSec - bs).toFloat()
-            if (bt < 0.16f) p.eyesOpen = abs(bt - 0.08f) / 0.08f
-            else {
+            if (bt < 0.16f) {
+                val u = abs(bt - 0.08f) / 0.08f
+                raw.eyesOpen = smoothStep(u).coerceAtLeast(0.06f)
+            } else {
                 blinkStart = null
                 nextBlink = if (rand01() < 0.18f) tSec + 0.28 else tSec + 2.2 + rand01() * 3.5
             }
@@ -127,96 +163,118 @@ class Brain(seed: Long = 7L) {
         if (look == null) {
             if (glanceTarget != null && tSec > glanceEnd) glanceTarget = null
             else if (glanceTarget == null && tSec >= nextGlance) {
-                glanceTarget = LookTarget(-0.7f + rand01() * 1.4f, -0.15f + rand01() * 0.50f)
-                glanceEnd = tSec + 1.2 + rand01() * 1.5
-                nextGlance = glanceEnd + 3.5 + rand01() * 4.0
+                glanceTarget = LookTarget(-0.65f + rand01() * 1.3f, -0.12f + rand01() * 0.45f)
+                glanceEnd = tSec + 1.3 + rand01() * 1.5
+                nextGlance = glanceEnd + 3.2 + rand01() * 3.8
             }
         } else glanceTarget = null
 
         val target = look ?: glanceTarget ?: LookTarget(0f, 0.05f)
-        if (abs(target.yaw - facing) > 0.65f) desiredFacing = target.yaw * 0.8f
+        if (abs(target.yaw - facing) > 0.60f) desiredFacing = target.yaw * 0.8f
         else if (look == null && abs(facing) > 0.05f && glanceTarget == null) desiredFacing = 0f
         facing = facingSpring.step(desiredFacing, dt)
 
         val relYaw = (target.yaw - facing).coerceIn(-MAX_YAW, MAX_YAW)
         val relPitch = target.pitch.coerceIn(-MAX_PITCH * 0.6f, MAX_PITCH)
-        p.headYaw = headYaw.step(relYaw, dt)
-        p.headPitch = headPitch.step(relPitch, dt)
-        if (target.pitch > MAX_PITCH) p.lean -= min(0.55f, (target.pitch - MAX_PITCH) * 0.8f)
+        raw.headYaw = relYaw
+        raw.headPitch = relPitch
+        if (target.pitch > MAX_PITCH) raw.lean -= min(0.50f, (target.pitch - MAX_PITCH) * 0.75f)
 
         // Dance
         val danceTarget = if (beat == null || danceStyle == DanceStyle.NONE || activeAct != null) 0f else 1f
         val dAmt = danceAmount.step(danceTarget, dt)
-        if (dAmt > 0.01f && beat != null) applyDance(p, danceStyle, beat, dAmt)
+        if (dAmt > 0.01f && beat != null) applyDance(raw, danceStyle, beat, dAmt)
 
-        // Talk pulse (audio-reactive jaw/head/squash)
+        // Audio-reactive talk pulse
         if (talkAmplitude > 0.02f) {
             val pulse = talkAmplitude.coerceIn(0f, 1f)
-            p.talkOpen = pulse
-            p.squash += pulse * 0.045f
-            p.headPitch -= pulse * 0.08f
-            p.bob += pulse * 0.012f
+            raw.talkOpen = pulse
+            raw.squash += pulse * 0.048f
+            raw.headPitch -= pulse * 0.09f
+            raw.bob += pulse * 0.014f
         }
 
-        // Active gesture
+        // Active gesture with smooth cubic envelope
         activeAct?.let { act ->
             val elapsed = (tSec - actStartSec).toFloat()
             if (elapsed >= act.durationSec) {
                 activeAct = null
             } else {
                 val u = (elapsed / act.durationSec).coerceIn(0f, 1f)
-                val inOut = min(1f, min(u * 6f, (1f - u) * 6f))
+                val inOut = smoothStep(min(u * 5.5f, (1f - u) * 5.5f))
                 when (act) {
                     Act.WAVE -> {
-                        p.armPlus = 2.65f * inOut
-                        p.swingPlus = sin(elapsed * twoPi * 2.6f) * 0.38f * inOut
-                        p.headRoll += 0.2f * inOut
-                        if (u < 0.18f) p.hop += sin((u / 0.18f) * PI.toFloat()) * 0.06f
-                        p.eyesOpen = max(p.eyesOpen, 0.9f - 0.5f * inOut)
+                        raw.armPlus = 2.65f * inOut
+                        raw.swingPlus = sin(elapsed * twoPi * 2.5f) * 0.42f * inOut
+                        raw.headRoll += 0.22f * inOut
+                        if (u < 0.20f) raw.hop += sin((u / 0.20f) * PI.toFloat()) * 0.065f
+                        raw.eyesOpen = max(raw.eyesOpen, 0.92f - 0.35f * inOut)
                     }
                     Act.GIGGLE -> {
-                        p.squash += sin(u * PI.toFloat() * 5f) * (1f - u) * 0.12f
-                        p.hop += sin(u * PI.toFloat()) * 0.09f
-                        p.headRoll += sin(u * PI.toFloat() * 4f) * 0.18f * (1f - u)
-                        p.eyesOpen = 0.35f
-                        p.armPlus += 0.6f * inOut; p.armMinus += 0.6f * inOut
+                        raw.squash += sin(u * PI.toFloat() * 5f) * (1f - u) * 0.13f
+                        raw.hop += sin(u * PI.toFloat()) * 0.095f
+                        raw.headRoll += sin(u * PI.toFloat() * 4f) * 0.20f * (1f - u)
+                        raw.eyesOpen = 0.35f
+                        raw.armPlus += 0.65f * inOut; raw.armMinus += 0.65f * inOut
                     }
                     Act.APPEAR -> {
-                        p.squash -= sin(u * PI.toFloat()) * 0.15f
+                        raw.squash -= sin(u * PI.toFloat()) * 0.15f
                         val lift = 1.8f * sin(u * PI.toFloat())
-                        p.armPlus += lift; p.armMinus += lift
+                        raw.armPlus += lift; raw.armMinus += lift
                     }
                     Act.CHEER -> {
-                        p.armPlus = 2.7f * inOut; p.armMinus = 2.7f * inOut
-                        p.hop += abs(sin(u * PI.toFloat() * 3f)) * 0.05f
-                        p.headPitch -= 0.25f * inOut
+                        raw.armPlus = 2.75f * inOut; raw.armMinus = 2.75f * inOut
+                        raw.hop += abs(sin(u * PI.toFloat() * 3f)) * 0.065f
+                        raw.headPitch -= 0.26f * inOut
                     }
                     Act.OFFER -> {
-                        p.swingPlus = -1.5f * inOut; p.swingMinus = -1.5f * inOut
-                        p.armPlus = 0.25f * inOut; p.armMinus = 0.25f * inOut
-                        p.headPitch -= 0.4f * inOut; p.lean -= 0.1f * inOut
+                        raw.swingPlus = -1.5f * inOut; raw.swingMinus = -1.5f * inOut
+                        raw.armPlus = 0.30f * inOut; raw.armMinus = 0.30f * inOut
+                        raw.headPitch -= 0.40f * inOut; raw.lean -= 0.10f * inOut
                     }
                     Act.LISTEN -> {
-                        p.lean += 0.14f
-                        p.headRoll += 0.18f
-                        p.eyesOpen = 1.08f
+                        raw.lean += 0.14f * inOut
+                        raw.headRoll += 0.18f * inOut
+                        raw.eyesOpen = 1.08f
                     }
                     Act.THINK -> {
-                        p.headYaw = 0.35f
-                        p.headPitch = 0.22f
-                        p.roll += sin(elapsed * 2.2f) * 0.06f
-                        p.armPlus = 0.7f
+                        raw.headYaw = 0.35f * inOut
+                        raw.headPitch = 0.22f * inOut
+                        raw.roll += sin(elapsed * 2.2f) * 0.07f * inOut
+                        raw.armPlus = 0.75f * inOut
                     }
                     Act.NAP -> {
-                        p.eyesOpen = 0.08f
-                        p.headPitch = 0.35f
-                        p.lean = 0.12f
-                        p.squash = breath * 0.025f
+                        raw.eyesOpen = 0.08f
+                        raw.headPitch = 0.35f * inOut
+                        raw.lean = 0.12f * inOut
+                        raw.squash = breath * 0.028f
                     }
                 }
             }
         }
-        return p
+
+        // Critically damped spring pass over all channels
+        return Pose(
+            hop = hopSpring.step(raw.hop, dt),
+            floatY = floatSpring.step(raw.floatY, dt),
+            spin = raw.spin,
+            bob = bobSpring.step(raw.bob, dt),
+            squash = squashSpring.step(raw.squash, dt),
+            lean = leanSpring.step(raw.lean, dt),
+            twist = twistSpring.step(raw.twist, dt),
+            roll = rollSpring.step(raw.roll, dt),
+            headPitch = headPitch.step(raw.headPitch, dt),
+            headYaw = headYaw.step(raw.headYaw, dt),
+            headRoll = headRoll.step(raw.headRoll, dt),
+            armPlus = armPlusSpring.step(raw.armPlus, dt),
+            armMinus = armMinusSpring.step(raw.armMinus, dt),
+            swingPlus = swingPlusSpring.step(raw.swingPlus, dt),
+            swingMinus = swingMinusSpring.step(raw.swingMinus, dt),
+            legPlus = legPlusSpring.step(raw.legPlus, dt),
+            legMinus = legMinusSpring.step(raw.legMinus, dt),
+            eyesOpen = eyesSpring.step(raw.eyesOpen, dt),
+            talkOpen = talkSpring.step(raw.talkOpen, dt)
+        )
     }
 
     private fun applyDance(p: Pose, style: DanceStyle, beat: Float, a: Float) {
@@ -228,46 +286,46 @@ class Brain(seed: Long = 7L) {
 
         when (style) {
             DanceStyle.BOUNCE -> {
-                p.hop += 0.05f * pulse * a
-                p.squash += ((1f - pulse) * 0.05f - 0.02f) * a
+                p.hop += 0.055f * pulse * a
+                p.squash += ((1f - pulse) * 0.055f - 0.02f) * a
                 p.armPlus += (if (side > 0) 2.2f else 0.5f) * pulse * a
                 p.armMinus += (if (side < 0) 2.2f else 0.5f) * pulse * a
-                p.headRoll += 0.12f * side * a; p.headPitch += 0.08f * pulse * a
+                p.headRoll += 0.13f * side * a; p.headPitch += 0.08f * pulse * a
             }
             DanceStyle.SWAY -> {
                 val s = sin(bar2 * twoPi)
-                p.roll += 0.16f * s * a; p.twist += 0.25f * s * a
-                p.armPlus += (1.1f + 0.5f * s) * a; p.armMinus += (1.1f - 0.5f * s) * a
-                p.legPlus += max(0f, s) * 0.3f * a; p.legMinus += max(0f, -s) * 0.3f * a
-                p.bob += 0.015f * pulse * a; p.headRoll -= 0.1f * s * a
+                p.roll += 0.17f * s * a; p.twist += 0.26f * s * a
+                p.armPlus += (1.1f + 0.55f * s) * a; p.armMinus += (1.1f - 0.55f * s) * a
+                p.legPlus += max(0f, s) * 0.32f * a; p.legMinus += max(0f, -s) * 0.32f * a
+                p.bob += 0.016f * pulse * a; p.headRoll -= 0.11f * s * a
             }
             DanceStyle.SPIN -> {
-                p.hop += 0.03f * pulse * a
-                p.armPlus += 1.4f * a; p.armMinus += 1.4f * a
-                p.swingPlus -= 0.4f * a; p.swingMinus -= 0.4f * a
+                p.hop += 0.035f * pulse * a
+                p.armPlus += 1.45f * a; p.armMinus += 1.45f * a
+                p.swingPlus -= 0.42f * a; p.swingMinus -= 0.42f * a
                 val cycle = beat % 8f
                 if (cycle >= 6f) {
                     val u = (cycle - 6f) / 2f
                     val e = u * u * (3f - 2f * u)
                     p.spin += e * twoPi * a
                     p.armPlus += sin(u * PI.toFloat()) * a; p.armMinus += sin(u * PI.toFloat()) * a
-                } else p.roll += 0.08f * side * a
+                } else p.roll += 0.09f * side * a
             }
             DanceStyle.ROBOT -> {
-                val snap = min(1f, ph * 6f) * a
+                val snap = smoothStep(min(1f, ph * 5f)) * a
                 when (beat.toInt() % 4) {
-                    0 -> { p.armPlus += 1.6f * snap; p.armMinus += 0.2f * snap; p.headRoll += 0.3f * snap }
-                    1 -> { p.armPlus += 0.2f * snap; p.armMinus += 1.6f * snap; p.headRoll -= 0.3f * snap }
-                    2 -> { p.armPlus += 1.6f * snap; p.armMinus += 1.6f * snap }
-                    else -> { p.armPlus += 0.6f * snap; p.armMinus += 0.6f * snap; p.headRoll += 0.2f * snap }
+                    0 -> { p.armPlus += 1.65f * snap; p.armMinus += 0.25f * snap; p.headRoll += 0.30f * snap }
+                    1 -> { p.armPlus += 0.25f * snap; p.armMinus += 1.65f * snap; p.headRoll -= 0.30f * snap }
+                    2 -> { p.armPlus += 1.65f * snap; p.armMinus += 1.65f * snap }
+                    else -> { p.armPlus += 0.65f * snap; p.armMinus += 0.65f * snap; p.headRoll += 0.22f * snap }
                 }
-                p.twist += 0.8f * p.headRoll; p.bob += 0.02f * pulse * a
+                p.twist += 0.8f * p.headRoll; p.bob += 0.022f * pulse * a
             }
             DanceStyle.FLOAT -> {
-                p.floatY += (sin(beat * PI.toFloat() * 0.5f) * 0.05f + 0.05f) * a + 0.04f * a
-                p.armPlus += (1.2f + sin(ph * twoPi) * 0.6f) * a
-                p.armMinus += (1.2f + sin(ph * twoPi) * 0.6f) * a
-                p.roll += sin(beat * PI.toFloat() * 0.5f) * 0.12f * a
+                p.floatY += (sin(beat * PI.toFloat() * 0.5f) * 0.055f + 0.055f) * a + 0.04f * a
+                p.armPlus += (1.25f + sin(ph * twoPi) * 0.6f) * a
+                p.armMinus += (1.25f + sin(ph * twoPi) * 0.6f) * a
+                p.roll += sin(beat * PI.toFloat() * 0.5f) * 0.13f * a
             }
             DanceStyle.NONE -> Unit
         }
