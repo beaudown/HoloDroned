@@ -41,6 +41,8 @@ import com.holodroned.app.core.Vec3
 import com.holodroned.app.core.ViewerTracker
 import com.holodroned.app.fold.HingeState
 import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.max
@@ -58,6 +60,13 @@ enum class GraphicsQuality(val label: String) {
     ECO("Eco"),
     BALANCED("Balanced"),
     ULTRA("Ultra")
+}
+
+enum class VoicePhase {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING
 }
 
 enum class TravelDirection(val label: String) { LEFT("Left"), RIGHT("Right"), AWAY("Away"), TOWARD("Toward") }
@@ -96,7 +105,8 @@ class HoloRenderer(
     private val hingeStateProvider: () -> HingeState,
     private val tiltEyeProvider: (Vec3) -> Vec3,
     private val voiceAudio: VoiceAudioEngine,
-    private val onFpsSample: (Int) -> Unit = {}
+    private val onFpsSample: (Int) -> Unit = {},
+    private val onVoiceTelemetry: (VoicePhase, Float) -> Unit = { _, _ -> }
 ) : Choreographer.FrameCallback {
 
     private val engine: Engine = Engine.create()
@@ -146,6 +156,8 @@ class HoloRenderer(
     private var lastThermalCheckSec: Float = -10f
     private var fpsFrameCount: Int = 0
     private var fpsAccumSec: Float = 0f
+    private var lastTelemetrySec: Float = -1f
+    private var lastVoicePhase: VoicePhase = VoicePhase.IDLE
 
     var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM)
         private set
@@ -157,9 +169,13 @@ class HoloRenderer(
     private val weatherDrops = mutableListOf<WeatherDrop>()
     private val speedStreaks = mutableListOf<SpeedStreak>()
     private val headlightEntities = mutableListOf<Int>()
+    private val listenEqBars = mutableListOf<Int>()
+    private val listenPulseRings = mutableListOf<Int>()
+    private var listenFxMat: MaterialInstance? = null
     private var weatherWasActive: Boolean = true
     private var streaksWereActive: Boolean = true
     private var headlightsWereActive: Boolean = true
+    private var listenFxWasActive: Boolean = true
 
     private val tempMat = FloatArray(16)
     private val neutralEye = Vec3(0f, 0.22f, 0.46f)
@@ -291,7 +307,6 @@ class HoloRenderer(
         val mat = clayMaterial ?: return
         val tm = engine.transformManager
 
-        // Glossy obsidian stage deck filling the lower display
         val deckMat = mat.createInstance().apply {
             setParameter("baseColor", 0.04f, 0.055f, 0.095f, 1f)
             setParameter("roughness", 0.22f)
@@ -306,7 +321,6 @@ class HoloRenderer(
         scene.addEntity(deckEntity)
         stageEntities += deckEntity
 
-        // Outer metallic circular plinth
         val outerPedestalMat = mat.createInstance().apply {
             setParameter("baseColor", 0.09f, 0.12f, 0.19f, 1f)
             setParameter("roughness", 0.18f)
@@ -321,7 +335,6 @@ class HoloRenderer(
         scene.addEntity(outerPedestal)
         stageEntities += outerPedestal
 
-        // Inner elevated reflective stage disc
         val innerPedestalMat = mat.createInstance().apply {
             setParameter("baseColor", 0.11f, 0.15f, 0.24f, 1f)
             setParameter("roughness", 0.14f)
@@ -336,7 +349,6 @@ class HoloRenderer(
         scene.addEntity(innerPedestal)
         stageEntities += innerPedestal
 
-        // Dual counter-rotating glowing holographic energy rings (HDR Bloom enabled)
         ringInnerMat = mat.createInstance().apply {
             setParameter("baseColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 1f)
             setParameter("roughness", 0.15f)
@@ -357,7 +369,6 @@ class HoloRenderer(
         scene.addEntity(ringOuterEntity)
         stageEntities += ringOuterEntity
 
-        // 16 floating ambient holographic fireflies/motes
         val moteMat = mat.createInstance().apply {
             setParameter("baseColor", 0.72f, 0.94f, 1.0f, 1f)
             setParameter("roughness", 0.2f)
@@ -379,7 +390,25 @@ class HoloRenderer(
     private fun setupDynamicEffects() {
         val mat = clayMaterial ?: return
 
-        // 36 pooled 3D holographic rain/snow streaks (hidden when weatherIntensity == 0)
+        // 16-bar 3D Circular Holographic Audio Spectrum Halo + 2 Expanding Sonar Pulse Rings
+        listenFxMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.08f, 1.0f, 0.74f, 1f)
+            setParameter("roughness", 0.12f)
+            setParameter("metallic", 0.05f)
+            setParameter("emissiveColor", 0.08f, 1.0f, 0.74f, 3.6f)
+        }
+        repeat(16) {
+            val e = meshFactory.createRoundedBoxEntity(listenFxMat!!, castShadows = false, receiveShadows = false)
+            scene.addEntity(e)
+            listenEqBars += e
+        }
+        repeat(2) {
+            val e = meshFactory.createTorusEntity(listenFxMat!!, castShadows = false, receiveShadows = false)
+            scene.addEntity(e)
+            listenPulseRings += e
+        }
+
+        // 36 pooled 3D holographic rain/snow streaks
         val weatherMat = mat.createInstance().apply {
             setParameter("baseColor", 0.72f, 0.90f, 1.0f, 1f)
             setParameter("roughness", 0.1f)
@@ -413,7 +442,7 @@ class HoloRenderer(
             speedStreaks += SpeedStreak(e, offset, lane, len)
         }
 
-        // Twin glowing headlight emitter beams for dark/real-object scenes
+        // Twin glowing headlight emitter beams
         val beamMat = mat.createInstance().apply {
             setParameter("baseColor", 1.0f, 0.96f, 0.82f, 1f)
             setParameter("roughness", 0.1f)
@@ -434,7 +463,6 @@ class HoloRenderer(
     }.getOrNull()
 
     private fun setupLighting() {
-        // Warm studio key light with soft PCF shadows
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.96f, 0.90f)
             .intensity(98_000f)
@@ -443,7 +471,6 @@ class HoloRenderer(
             .build(engine, keyLightEntity)
         scene.addEntity(keyLightEntity)
 
-        // Cool electric cyan rim light for razor-sharp silhouette edge separation
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.35f, 0.78f, 1.0f)
             .intensity(48_000f)
@@ -451,7 +478,6 @@ class HoloRenderer(
             .build(engine, rimLightEntity)
         scene.addEntity(rimLightEntity)
 
-        // Soft magenta-violet opposing fill light for cinematic 3-point depth
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(0.72f, 0.45f, 1.0f)
             .intensity(18_000f)
@@ -459,7 +485,6 @@ class HoloRenderer(
             .build(engine, fillLightEntity)
         scene.addEntity(fillLightEntity)
 
-        // Dynamic holographic stage point light illuminating the character from below
         LightManager.Builder(LightManager.Type.POINT)
             .color(activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2])
             .intensity(1400f)
@@ -468,7 +493,6 @@ class HoloRenderer(
             .build(engine, stageGlowLightEntity)
         scene.addEntity(stageGlowLightEntity)
 
-        // Forward headlight spotlight (enabled when headlightsOn is toggled)
         LightManager.Builder(LightManager.Type.SPOT)
             .color(1.0f, 0.96f, 0.84f)
             .intensity(0f)
@@ -583,7 +607,6 @@ class HoloRenderer(
         stageTimeSec += dt
         val tSec = frameTimeNanos / 1e9
 
-        // Lightweight 1Hz FPS counter
         fpsFrameCount++
         fpsAccumSec += dt
         if (fpsAccumSec >= 1.0f) {
@@ -594,7 +617,6 @@ class HoloRenderer(
             onFpsSample(fps)
         }
 
-        // Poll thermal status once every 2 seconds (not 120x/sec!) and step down quality if warm
         if (stageTimeSec - lastThermalCheckSec >= 2.0f) {
             lastThermalCheckSec = stageTimeSec
             val hotNow = powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
@@ -621,17 +643,52 @@ class HoloRenderer(
         }
 
         voiceAudio.updateTalkPulse(tSec)
-        val audioEnergy = max(voiceAudio.talkAmplitude, voiceAudio.listenAmplitude)
+        val voicePhase = when {
+            voiceAudio.isListeningNow || brain.activeAct == Act.LISTEN -> VoicePhase.LISTENING
+            brain.activeAct == Act.THINK -> VoicePhase.THINKING
+            voiceAudio.isSpeaking -> VoicePhase.SPEAKING
+            else -> VoicePhase.IDLE
+        }
+        val audioEnergy = when (voicePhase) {
+            VoicePhase.LISTENING -> voiceAudio.listenAmplitude
+            VoicePhase.SPEAKING -> voiceAudio.talkAmplitude
+            VoicePhase.THINKING -> 0.5f + 0.5f * sin(stageTimeSec * 4.2f)
+            VoicePhase.IDLE -> 0f
+        }
 
-        // Live audio/beat-reactive stage lighting + headlight spotlight
+        // Report voice telemetry to HUD at ~20 Hz while active (or once on IDLE transition)
+        if (voicePhase != lastVoicePhase || (voicePhase != VoicePhase.IDLE && stageTimeSec - lastTelemetrySec >= 0.05f)) {
+            lastVoicePhase = voicePhase
+            lastTelemetrySec = stageTimeSec
+            onVoiceTelemetry(voicePhase, audioEnergy)
+        }
+
+        // Synchronize character eyes/core glow + stage lighting with active voice phase
+        activeActor.setVoiceAura(voicePhase, audioEnergy)
+        partnerActor?.setVoiceAura(voicePhase, audioEnergy)
+
         val lm = engine.lightManager
         val keyInst = lm.getInstance(keyLightEntity)
-        lm.setIntensity(keyInst, if (nightLightEnabled) 24_000f else if (isThermallyThrottled) 78_000f else 98_000f)
+        val keyBase = if (nightLightEnabled) 24_000f else if (isThermallyThrottled) 78_000f else 98_000f
+        lm.setIntensity(keyInst, if (voicePhase == VoicePhase.LISTENING) keyBase * 0.85f else keyBase)
 
         val glowInst = lm.getInstance(stageGlowLightEntity)
         if (glowInst != 0) {
-            val pulse = 1.0f + 0.25f * sin(stageTimeSec * 2.4f) + audioEnergy * 0.95f
-            lm.setIntensity(glowInst, (if (nightLightEnabled) 950f else 1450f) * pulse)
+            when (voicePhase) {
+                VoicePhase.LISTENING -> {
+                    lm.setColor(glowInst, 0.08f, 1.0f, 0.74f)
+                    lm.setIntensity(glowInst, 2400f + audioEnergy * 2200f)
+                }
+                VoicePhase.THINKING -> {
+                    lm.setColor(glowInst, 0.64f, 0.36f, 1.0f)
+                    lm.setIntensity(glowInst, 1900f + audioEnergy * 900f)
+                }
+                else -> {
+                    lm.setColor(glowInst, activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2])
+                    val pulse = 1.0f + 0.25f * sin(stageTimeSec * 2.4f) + audioEnergy * 0.95f
+                    lm.setIntensity(glowInst, (if (nightLightEnabled) 950f else 1450f) * pulse)
+                }
+            }
         }
 
         val spotInst = lm.getInstance(headlightSpotEntity)
@@ -675,7 +732,8 @@ class HoloRenderer(
         activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0.50f)
         partnerActor?.applyPose(pose, 1f, brain.facing, dt, 0.46f, 0.52f)
 
-        stepHolographicStage(dt, audioEnergy)
+        stepHolographicStage(dt, voicePhase, audioEnergy)
+        stepListenSpectrum(voicePhase, audioEnergy)
         stepWeather(dt)
         stepSpeedStreaks(dt)
         stepHeadlights()
@@ -714,44 +772,152 @@ class HoloRenderer(
         tm.setTransform(tm.getInstance(entity), tempMat)
     }
 
-    private fun stepHolographicStage(dt: Float, audioEnergy: Float) {
+    private fun stepHolographicStage(dt: Float, voicePhase: VoicePhase, audioEnergy: Float) {
         val tm = engine.transformManager
-        val audioBoost = 1f + audioEnergy * 0.11f
+        val isListening = voicePhase == VoicePhase.LISTENING
+        val isThinking = voicePhase == VoicePhase.THINKING
+
+        // Synchronize plinth energy ring colors & bloom with voice phase
+        ringInnerMat?.let { m ->
+            when (voicePhase) {
+                VoicePhase.LISTENING -> {
+                    m.setParameter("baseColor", 0.08f, 1.0f, 0.74f, 1f)
+                    m.setParameter("emissiveColor", 0.08f, 1.0f, 0.74f, 3.6f + audioEnergy * 2.2f)
+                }
+                VoicePhase.THINKING -> {
+                    m.setParameter("baseColor", 0.64f, 0.36f, 1.0f, 1f)
+                    m.setParameter("emissiveColor", 0.64f, 0.36f, 1.0f, 3.2f)
+                }
+                else -> {
+                    m.setParameter("baseColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 1f)
+                    m.setParameter("emissiveColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 2.6f + audioEnergy * 1.4f)
+                }
+            }
+        }
+        ringOuterMat?.let { m ->
+            when (voicePhase) {
+                VoicePhase.LISTENING -> {
+                    m.setParameter("baseColor", 0.14f, 0.94f, 1.0f, 1f)
+                    m.setParameter("emissiveColor", 0.10f, 0.92f, 0.88f, 2.8f + audioEnergy * 1.8f)
+                }
+                VoicePhase.THINKING -> {
+                    m.setParameter("baseColor", 0.54f, 0.32f, 1.0f, 1f)
+                    m.setParameter("emissiveColor", 0.54f, 0.32f, 1.0f, 2.4f)
+                }
+                else -> {
+                    m.setParameter("baseColor", 0.30f, 0.62f, 1.0f, 1f)
+                    m.setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f)
+                }
+            }
+        }
+
+        val audioBoost = 1f + audioEnergy * (if (isListening) 0.18f else 0.11f)
+        val innerSpin = if (isListening) 68f else if (isThinking) 48f else 26f
+        val outerSpin = if (isListening) -44f else if (isThinking) -32f else -14f
 
         if (ringInnerEntity != 0) {
             val s = 0.082f * audioBoost
             Matrix.setIdentityM(tempMat, 0)
-            Matrix.translateM(tempMat, 0, 0f, 0.0012f + sin(stageTimeSec * 2.0f) * 0.0008f, 0.034f)
-            Matrix.rotateM(tempMat, 0, stageTimeSec * 26f, 0f, 1f, 0f)
+            Matrix.translateM(tempMat, 0, 0f, 0.0014f + sin(stageTimeSec * (if (isListening) 4.5f else 2.0f)) * 0.0010f, 0.034f)
+            Matrix.rotateM(tempMat, 0, stageTimeSec * innerSpin, 0f, 1f, 0f)
             Matrix.scaleM(tempMat, 0, s, 0.045f, s)
             tm.setTransform(tm.getInstance(ringInnerEntity), tempMat)
         }
         if (ringOuterEntity != 0) {
-            val s = 0.118f * (1f + sin(stageTimeSec * 1.4f) * 0.015f + audioEnergy * 0.05f)
+            val s = 0.118f * (1f + sin(stageTimeSec * 1.4f) * 0.015f + audioEnergy * 0.08f)
             Matrix.setIdentityM(tempMat, 0)
-            Matrix.translateM(tempMat, 0, 0f, 0.0004f, 0.034f)
-            Matrix.rotateM(tempMat, 0, -stageTimeSec * 14f, 0f, 1f, 0f)
+            Matrix.translateM(tempMat, 0, 0f, 0.0005f, 0.034f)
+            Matrix.rotateM(tempMat, 0, stageTimeSec * outerSpin, 0f, 1f, 0f)
             Matrix.scaleM(tempMat, 0, s, 0.04f, s)
             tm.setTransform(tm.getInstance(ringOuterEntity), tempMat)
         }
 
         val activeMoteCount = if (appliedQuality == GraphicsQuality.ECO) 8 else ambientMotes.size
+        val moteSpeedMul = if (isListening) 2.2f else if (isThinking) 1.6f else 1.0f
         for (i in ambientMotes.indices) {
             val m = ambientMotes[i]
             if (i >= activeMoteCount) {
                 hideEntity(m.entity)
                 continue
             }
-            m.angle += m.speed * dt
-            m.y += (0.007f + audioEnergy * 0.012f) * dt
+            m.angle += m.speed * moteSpeedMul * dt
+            m.y += (0.007f + audioEnergy * 0.022f) * moteSpeedMul * dt
             if (m.y > 0.105f) m.y = 0.003f
-            val x = cos(m.angle) * m.radius
-            val z = 0.034f + sin(m.angle) * m.radius
-            val twinkle = m.size * (0.75f + 0.35f * sin(stageTimeSec * 3.5f + m.phase))
+            val rad = if (isListening) m.radius * (0.85f + audioEnergy * 0.20f) else m.radius
+            val x = cos(m.angle) * rad
+            val z = 0.034f + sin(m.angle) * rad
+            val twinkle = m.size * (0.75f + 0.35f * sin(stageTimeSec * 3.5f + m.phase) + audioEnergy * 0.35f)
             Matrix.setIdentityM(tempMat, 0)
             Matrix.translateM(tempMat, 0, x, m.y, z)
             Matrix.scaleM(tempMat, 0, twinkle, twinkle, twinkle)
             tm.setTransform(tm.getInstance(m.entity), tempMat)
+        }
+    }
+
+    /**
+     * 3D Holographic Audio Spectrum Halo (16 orbiting EQ bars) + 2 Expanding Acoustic Sonar Rings
+     * rendered around the character during active LISTENING and THINKING phases.
+     */
+    private fun stepListenSpectrum(voicePhase: VoicePhase, audioEnergy: Float) {
+        val active = voicePhase == VoicePhase.LISTENING || voicePhase == VoicePhase.THINKING
+        if (!active) {
+            if (listenFxWasActive) {
+                listenEqBars.forEach { hideEntity(it) }
+                listenPulseRings.forEach { hideEntity(it) }
+                listenFxWasActive = false
+            }
+            return
+        }
+        listenFxWasActive = true
+
+        // Update shared holographic FX material color & HDR Bloom intensity
+        listenFxMat?.let { m ->
+            if (voicePhase == VoicePhase.LISTENING) {
+                m.setParameter("baseColor", 0.08f, 1.0f, 0.74f, 1f)
+                m.setParameter("emissiveColor", 0.08f, 1.0f, 0.74f, 3.4f + audioEnergy * 2.8f)
+            } else {
+                m.setParameter("baseColor", 0.66f, 0.38f, 1.0f, 1f)
+                m.setParameter("emissiveColor", 0.66f, 0.38f, 1.0f, 3.2f + audioEnergy * 1.2f)
+            }
+        }
+
+        val tm = engine.transformManager
+        val barCount = listenEqBars.size
+        val orbitSpeed = if (voicePhase == VoicePhase.LISTENING) 0.55f else 1.25f
+        val radius = if (voicePhase == VoicePhase.LISTENING) 0.054f + audioEnergy * 0.008f else 0.050f
+
+        for (i in 0 until barCount) {
+            val angle = (i.toFloat() / barCount) * (2f * PI.toFloat()) + stageTimeSec * orbitSpeed
+            val x = cos(angle) * radius
+            val z = 0.034f + sin(angle) * radius
+            val wave = abs(sin(stageTimeSec * (if (voicePhase == VoicePhase.LISTENING) 7.5f else 4.2f) + i * 0.72f))
+            val harmonic = abs(cos(stageTimeSec * 11.3f - i * 1.15f))
+            val barHeight = if (voicePhase == VoicePhase.LISTENING) {
+                0.006f + (0.007f + audioEnergy * 0.028f) * (0.35f + 0.65f * wave * (0.5f + 0.5f * harmonic))
+            } else {
+                0.005f + 0.011f * wave
+            }
+            val barY = 0.004f + barHeight * 0.5f
+
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, x, barY, z)
+            Matrix.rotateM(tempMat, 0, -Math.toDegrees(angle.toDouble()).toFloat(), 0f, 1f, 0f)
+            Matrix.scaleM(tempMat, 0, 0.0032f, barHeight, 0.0052f)
+            tm.setTransform(tm.getInstance(listenEqBars[i]), tempMat)
+        }
+
+        // 2 expanding concentric acoustic sonar ripples rising from the pedestal
+        val rippleRate = if (voicePhase == VoicePhase.LISTENING) 0.75f + audioEnergy * 0.55f else 0.45f
+        for (r in listenPulseRings.indices) {
+            val phase = (stageTimeSec * rippleRate + r * 0.5f) % 1.0f
+            val scale = 0.044f + phase * 0.095f
+            val y = 0.003f + phase * 0.042f
+            val thickness = (1f - phase).coerceAtLeast(0.08f) * 0.055f
+
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, 0f, y, 0.034f)
+            Matrix.scaleM(tempMat, 0, scale, thickness, scale)
+            tm.setTransform(tm.getInstance(listenPulseRings[r]), tempMat)
         }
     }
 
@@ -888,6 +1054,18 @@ class HoloRenderer(
             EntityManager.get().destroy(it.entity)
         }
         ambientMotes.clear()
+        listenEqBars.forEach {
+            scene.removeEntities(intArrayOf(it))
+            engine.destroyEntity(it)
+            EntityManager.get().destroy(it)
+        }
+        listenEqBars.clear()
+        listenPulseRings.forEach {
+            scene.removeEntities(intArrayOf(it))
+            engine.destroyEntity(it)
+            EntityManager.get().destroy(it)
+        }
+        listenPulseRings.clear()
         weatherDrops.forEach {
             scene.removeEntities(intArrayOf(it.entity))
             engine.destroyEntity(it.entity)
