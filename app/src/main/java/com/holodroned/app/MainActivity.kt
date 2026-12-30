@@ -1,0 +1,245 @@
+package com.holodroned.app
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.SurfaceView
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
+import com.google.android.filament.utils.Utils
+import com.holodroned.app.audio.AiBackend
+import com.holodroned.app.audio.VoiceAudioEngine
+import com.holodroned.app.audio.VoiceSource
+import com.holodroned.app.bridge.RemoteBridge
+import com.holodroned.app.core.Act
+import com.holodroned.app.core.DanceStyle
+import com.holodroned.app.core.TrackingPreset
+import com.holodroned.app.core.TrackingSource
+import com.holodroned.app.fold.HingeController
+import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.HoloRenderer
+import com.holodroned.app.render.StageMode
+import com.holodroned.app.render.TravelDirection
+import com.holodroned.app.tracking.EyeTracker
+import com.holodroned.app.tracking.MotionFallback
+import com.holodroned.app.ui.HoloHud
+import java.nio.ByteBuffer
+
+class MainActivity : ComponentActivity() {
+
+    private lateinit var surfaceView: SurfaceView
+    private lateinit var hingeController: HingeController
+    private lateinit var motionFallback: MotionFallback
+    private lateinit var voiceAudio: VoiceAudioEngine
+    private lateinit var renderer: HoloRenderer
+    private lateinit var remoteBridge: RemoteBridge
+    private var eyeTracker: EyeTracker? = null
+
+    private var activeMode by mutableStateOf(StageMode.COMPANION)
+    private var activeCast by mutableStateOf(CastMember.PIM)
+    private var duetEnabled by mutableStateOf(false)
+    private var turntableEnabled by mutableStateOf(false)
+    private var nightLightEnabled by mutableStateOf(false)
+    private var lowerLockout by mutableStateOf(false)
+    private var focusRunning by mutableStateOf(false)
+    private var danceStyle by mutableStateOf(DanceStyle.NONE)
+    private var speedKmh by mutableFloatStateOf(40f)
+    private var direction by mutableStateOf(TravelDirection.RIGHT)
+    private var weather by mutableFloatStateOf(0f)
+    private var headlights by mutableStateOf(false)
+    private var voiceSource by mutableStateOf(VoiceSource.OFFLINE_CHIRPS)
+    private var aiBackend by mutableStateOf(AiBackend.LOCAL_LLM)
+    private var isListening by mutableStateOf(false)
+    private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
+    private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
+
+    private var lastTouchX = 0f
+    private var lastTouchY = 0f
+
+    private val requestPerms =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+            if (res[Manifest.permission.CAMERA] == true) startEyeTracker()
+        }
+
+    private val pickGlbLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+            uri ?: return@registerForActivityResult
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@registerForActivityResult
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.glb"
+            renderer.loadGlb(name, ByteBuffer.wrap(bytes))
+            activeMode = StageMode.MODEL_VIEWER
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Utils.init()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        surfaceView = SurfaceView(this)
+        hingeController = HingeController(this, lifecycleScope)
+        motionFallback = MotionFallback(this) { isFlat -> hingeController.updateFlatOrientation(isFlat) }
+
+        voiceAudio = VoiceAudioEngine(
+            context = this,
+            onTranscript = { text ->
+                when (voiceSource) {
+                    VoiceSource.MACBOOK_MCP_AI -> remoteBridge.sendUserSpeech(text)
+                    VoiceSource.ON_DEVICE_TTS -> {
+                        renderer.brain.trigger(Act.WAVE, System.nanoTime() / 1e9)
+                        voiceAudio.speak("I heard you say: $text")
+                    }
+                    VoiceSource.OFFLINE_CHIRPS -> {
+                        renderer.brain.trigger(Act.GIGGLE, System.nanoTime() / 1e9)
+                        voiceAudio.playChirp(activeCast.voicePitch)
+                    }
+                }
+            },
+            onListeningChanged = { listening ->
+                isListening = listening
+                if (listening) renderer.brain.trigger(Act.LISTEN, System.nanoTime() / 1e9)
+            }
+        )
+
+        renderer = HoloRenderer(
+            context = this,
+            surfaceView = surfaceView,
+            hingeStateProvider = { hingeController.state.value },
+            tiltEyeProvider = { neutral -> motionFallback.tiltEye(neutral) },
+            voiceAudio = voiceAudio
+        )
+        remoteBridge = RemoteBridge(renderer, hingeController, voiceAudio)
+        remoteBridge.connect("ws://100.80.216.88:8765")
+
+        surfaceView.setOnTouchListener { v, ev ->
+            // Respect Duorama lower-half touch lockout when a physical object sits on the bottom screen
+            if (lowerLockout && ev.y > v.height * hingeController.state.value.splitRatio) {
+                return@setOnTouchListener true
+            }
+            when (ev.action) {
+                MotionEvent.ACTION_DOWN -> { lastTouchX = ev.x; lastTouchY = ev.y }
+                MotionEvent.ACTION_MOVE -> {
+                    if (trackingSource == TrackingSource.DRAG) {
+                        renderer.dragYaw += (ev.x - lastTouchX) * 0.006f
+                        renderer.dragPitch = (renderer.dragPitch - (ev.y - lastTouchY) * 0.002f).coerceIn(0.05f, 0.55f)
+                        lastTouchX = ev.x; lastTouchY = ev.y
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (trackingSource != TrackingSource.DRAG) renderer.onStageTapped()
+                    v.performClick()
+                }
+            }
+            true
+        }
+
+        val needed = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+            .filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (needed.isEmpty()) startEyeTracker() else requestPerms.launch(needed.toTypedArray())
+
+        setContent {
+            val hinge by hingeController.state.collectAsState()
+            val mcpConnected by remoteBridge.connected.collectAsState()
+            val lastReply by remoteBridge.lastReply.collectAsState()
+
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AndroidView(factory = { surfaceView }, modifier = Modifier.fillMaxSize())
+                    HoloHud(
+                        hinge = hinge,
+                        activeMode = activeMode,
+                        activeCast = activeCast,
+                        duetEnabled = duetEnabled,
+                        turntableEnabled = turntableEnabled,
+                        nightLightEnabled = nightLightEnabled,
+                        lowerLockout = lowerLockout,
+                        focusRunning = focusRunning,
+                        danceStyle = danceStyle,
+                        speedKmh = speedKmh,
+                        direction = direction,
+                        weather = weather,
+                        headlights = headlights,
+                        voiceSource = voiceSource,
+                        aiBackend = aiBackend,
+                        isListening = isListening,
+                        mcpConnected = mcpConnected,
+                        lastReply = lastReply,
+                        trackingPreset = trackingPreset,
+                        trackingSource = trackingSource,
+                        onSelectMode = {
+                            activeMode = it; renderer.stageMode = it
+                            if (it == StageMode.REAL_OBJECT) { lowerLockout = true; renderer.lowerTouchLockout = true }
+                        },
+                        onSelectCast = { activeCast = it; renderer.selectCastMember(it) },
+                        onToggleDuet = { duetEnabled = it; renderer.setDuet(it) },
+                        onToggleTurntable = { turntableEnabled = it; renderer.turntableEnabled = it },
+                        onToggleNightLight = { nightLightEnabled = it; renderer.nightLightEnabled = it },
+                        onToggleLowerLockout = { lowerLockout = it; renderer.lowerTouchLockout = it },
+                        onToggleFocus = {
+                            focusRunning = it; renderer.focusTimerRunning = it
+                            if (it) renderer.brain.trigger(Act.NAP, System.nanoTime() / 1e9)
+                            else renderer.brain.trigger(Act.CHEER, System.nanoTime() / 1e9)
+                        },
+                        onSelectDance = { danceStyle = it; renderer.danceStyle = it },
+                        onSpawnLantern = { renderer.spawnLantern() },
+                        onSpeedChange = { speedKmh = it; renderer.realObjectSpeedKmh = it },
+                        onDirectionChange = { direction = it; renderer.travelDirection = it },
+                        onWeatherChange = { weather = it; renderer.weatherIntensity = it },
+                        onToggleHeadlights = { headlights = it; renderer.headlightsOn = it },
+                        onPickGlb = { pickGlbLauncher.launch(arrayOf("*/*")) },
+                        onSelectVoiceSource = { voiceSource = it; voiceAudio.voiceSource = it },
+                        onSelectAiBackend = { aiBackend = it; voiceAudio.aiBackend = it },
+                        onPushToTalk = { voiceAudio.startListening() },
+                        onConnectMcp = { remoteBridge.connect(it) },
+                        onDisconnectMcp = { remoteBridge.disconnect() },
+                        onCalibrationChange = { hingeController.setCalibrationOffset(it) },
+                        onSimAngleChange = { hingeController.setSimulatedAngle(it) },
+                        onSelectPreset = { trackingPreset = it; renderer.viewerTracker.setPreset(it) },
+                        onSelectTrackingSource = { trackingSource = it; renderer.trackingSource = it }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startEyeTracker() {
+        if (eyeTracker != null) return
+        eyeTracker = EyeTracker(this) { detections, tSec ->
+            renderer.viewerTracker.update(detections, tSec)
+        }.also { it.start(this) }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hingeController.start(); motionFallback.start(); renderer.start()
+    }
+
+    override fun onPause() {
+        renderer.stop(); motionFallback.stop(); hingeController.stop()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        remoteBridge.disconnect()
+        eyeTracker?.stop()
+        voiceAudio.destroy()
+        renderer.destroy()
+        super.onDestroy()
+    }
+}

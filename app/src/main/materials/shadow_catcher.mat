@@ -1,0 +1,18 @@
+material {
+    name : ShadowCatcherFloor,
+    shadingModel : unlit,
+    shadowMultiplier : true,
+    blending : transparent,
+    variantFilter : [ skinning ],
+    parameters : [
+        { type : float, name : shadowOpacity }
+    ]
+}
+
+fragment {
+    void material(inout MaterialInputs material) {
+        prepareMaterial(material);
+        float alpha = clamp(materialParams.shadowOpacity, 0.0, 1.0);
+        material.baseColor = vec4(0.0, 0.0, 0.0, alpha);
+    }
+}
