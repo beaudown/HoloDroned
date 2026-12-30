@@ -39,6 +39,7 @@ interface StageActor {
     fun animationNames(): List<String>
     fun playAnimation(clipName: String?, loop: Boolean = true, speed: Float = 1f): Boolean
     fun applyPose(pose: Pose, appearScale: Float, facingRad: Float, dt: Float, offsetX: Float = 0f, offsetZ: Float = 0f)
+    fun setVoiceAura(phase: VoicePhase, energy: Float) {}
     fun destroy(engine: Engine, scene: Scene)
 }
 
@@ -74,6 +75,7 @@ class ProceduralPuppetActor(
     private val eyeRightEntity: Int = createNode()
     private val mouthEntity: Int = createNode()
 
+    private var glowMatInstance: MaterialInstance? = null
     private val mat = FloatArray(16)
 
     init {
@@ -118,6 +120,7 @@ class ProceduralPuppetActor(
                 setParameter("metallic", 0.05f)
                 setParameter("emissiveColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 2.4f)
             }
+            glowMatInstance = glowMat
 
             // Sculpted beveled torso + metallic collar + glowing holographic chest core
             attachMesh(bodyEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, 0.33f, 0f, 0.33f, 0.32f, 0.24f)
@@ -154,19 +157,46 @@ class ProceduralPuppetActor(
         }
     }
 
+    override fun setVoiceAura(phase: VoicePhase, energy: Float) {
+        val g = glowMatInstance ?: return
+        when (phase) {
+            VoicePhase.LISTENING -> {
+                val r = 0.08f; val gr = 1.0f; val b = 0.72f
+                val bloom = 3.2f + energy * 2.4f
+                g.setParameter("baseColor", r, gr, b, 1f)
+                g.setParameter("emissiveColor", r, gr, b, bloom)
+            }
+            VoicePhase.THINKING -> {
+                val r = 0.64f; val gr = 0.36f; val b = 1.0f
+                val bloom = 3.2f + energy * 1.2f
+                g.setParameter("baseColor", r, gr, b, 1f)
+                g.setParameter("emissiveColor", r, gr, b, bloom)
+            }
+            VoicePhase.SPEAKING -> {
+                val r = member.accentRgb[0]; val gr = member.accentRgb[1]; val b = member.accentRgb[2]
+                val bloom = 2.8f + energy * 2.4f
+                g.setParameter("baseColor", r, gr, b, 1f)
+                g.setParameter("emissiveColor", r, gr, b, bloom)
+            }
+            VoicePhase.IDLE -> {
+                val r = member.accentRgb[0]; val gr = member.accentRgb[1]; val b = member.accentRgb[2]
+                g.setParameter("baseColor", r, gr, b, 1f)
+                g.setParameter("emissiveColor", r, gr, b, 2.4f)
+            }
+        }
+    }
+
     private enum class MeshKind { BOX, ROUNDED_BOX, SPHERE, CYLINDER, TORUS }
 
     private fun attachCharacterSignature(bodyMat: MaterialInstance, trimMat: MaterialInstance, glowMat: MaterialInstance) {
         when (member) {
             CastMember.PIM -> {
-                // Sleek antenna + glowing orb + side ear pods
                 attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0f, 0.42f, 0f, 0.024f, 0.11f, 0.024f)
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.49f, 0f, 0.068f, 0.068f, 0.068f, castShadows = false)
                 attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0.20f, 0.22f, 0f, 0.05f, 0.09f, 0.09f)
                 attachMesh(headEntity, trimMat, MeshKind.CYLINDER, -0.20f, 0.22f, 0f, 0.05f, 0.09f, 0.09f)
             }
             CastMember.JUNI -> {
-                // Twin fox ears + fluffy tail
                 attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, -0.12f, 0.41f, 0f, 0.085f, 0.15f, 0.075f)
                 attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, 0.12f, 0.41f, 0f, 0.085f, 0.15f, 0.075f)
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.12f, 0.41f, 0.032f, 0.042f, 0.08f, 0.024f, castShadows = false)
@@ -174,34 +204,28 @@ class ProceduralPuppetActor(
                 attachMesh(bodyEntity, bodyMat, MeshKind.SPHERE, 0f, 0.24f, -0.18f, 0.16f, 0.14f, 0.22f)
             }
             CastMember.MOSSY -> {
-                // Glowing forest sprout
                 attachMesh(headEntity, trimMat, MeshKind.CYLINDER, 0f, 0.41f, 0f, 0.026f, 0.10f, 0.026f)
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.055f, 0.47f, 0f, 0.11f, 0.055f, 0.065f, castShadows = false)
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.055f, 0.48f, 0f, 0.11f, 0.055f, 0.065f, castShadows = false)
             }
             CastMember.ODETTE -> {
-                // Floating luminous dancer halo crown
                 attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, 0.44f, 0f, 0.34f, 0.34f, 0.34f, castShadows = false)
             }
             CastMember.COSMO -> {
-                // Astronaut jetpack + thruster orbs
                 attachMesh(bodyEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, 0.34f, -0.16f, 0.24f, 0.26f, 0.12f)
                 attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, -0.065f, 0.20f, -0.16f, 0.065f, 0.065f, 0.065f, castShadows = false)
                 attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0.065f, 0.20f, -0.16f, 0.065f, 0.065f, 0.065f, castShadows = false)
             }
             CastMember.TUCK -> {
-                // Penguin beak + glowing bowtie
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.19f, 0.20f, 0.08f, 0.048f, 0.075f, castShadows = false)
                 attachMesh(bodyEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0.46f, 0.13f, 0.12f, 0.042f, 0.03f, castShadows = false)
             }
             CastMember.KUMO -> {
-                // Floating cloud puffs on head
                 attachMesh(headEntity, bodyMat, MeshKind.SPHERE, -0.10f, 0.40f, 0f, 0.16f, 0.13f, 0.15f)
                 attachMesh(headEntity, bodyMat, MeshKind.SPHERE, 0.0f, 0.43f, 0f, 0.19f, 0.15f, 0.17f)
                 attachMesh(headEntity, bodyMat, MeshKind.SPHERE, 0.10f, 0.40f, 0f, 0.16f, 0.13f, 0.15f)
             }
             CastMember.LUMEN -> {
-                // Radiant lantern flame orb + golden halo
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0f, 0.45f, 0f, 0.12f, 0.15f, 0.12f, castShadows = false)
                 attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, 0.43f, 0f, 0.30f, 0.30f, 0.30f, castShadows = false)
             }
