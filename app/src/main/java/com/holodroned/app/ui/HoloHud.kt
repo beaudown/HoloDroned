@@ -1,6 +1,12 @@
 package com.holodroned.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -41,6 +47,7 @@ import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WavingHand
@@ -80,6 +87,9 @@ import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.TravelDirection
+import com.holodroned.app.render.VoicePhase
+import kotlin.math.abs
+import kotlin.math.sin
 
 enum class HudTab(val label: String, val icon: ImageVector) {
     CAST("Cast", Icons.Rounded.Person),
@@ -94,12 +104,13 @@ private val GlassDrawerBg = Color(0xEB0B101B)
 private val GlassCardBg = Color(0xFF131B2B)
 private val GlassBorder = Color(0x3360A5FA)
 private val CyanGlow = Color(0xFF22D3EE)
+private val ListenEmerald = Color(0xFF10F5B8)
+private val ThinkViolet = Color(0xFFA855F7)
 private val MutedText = Color(0xFF94A3B8)
 
 /**
- * Streamlined Glassmorphic Foldable HUD.
- * Features an always-ready quick action rail above the hinge plus an animated
- * segmented drawer with 2-column visual cards and live graphics quality/FPS controls.
+ * Streamlined Glassmorphic Foldable HUD with unified Active Voice Mode Capsule
+ * synchronized in real time with the 3D Filament stage aura and spectrum halo.
  */
 @Composable
 fun HoloHud(
@@ -121,7 +132,9 @@ fun HoloHud(
     headlights: Boolean,
     voiceSource: VoiceSource,
     aiBackend: AiBackend,
-    isListening: Boolean,
+    voicePhase: VoicePhase,
+    voiceLevel: Float,
+    partialTranscript: String,
     mcpConnected: Boolean,
     lastReply: String,
     trackingPreset: TrackingPreset,
@@ -145,6 +158,7 @@ fun HoloHud(
     onSelectVoiceSource: (VoiceSource) -> Unit,
     onSelectAiBackend: (AiBackend) -> Unit,
     onPushToTalk: () -> Unit,
+    onStopListening: () -> Unit,
     onConnectMcp: (String) -> Unit,
     onDisconnectMcp: () -> Unit,
     onCalibrationChange: (Float) -> Unit,
@@ -160,6 +174,7 @@ fun HoloHud(
 
     val castList = CastMember.entries
     val castIdx = castList.indexOf(activeCast)
+    val isVoiceActive = voicePhase != VoicePhase.IDLE
 
     Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         if (showSeamGuide) {
@@ -172,7 +187,6 @@ fun HoloHud(
             )
         }
 
-        // Tap-outside backdrop to dismiss drawer cleanly
         if (showDrawer) {
             Box(
                 modifier = Modifier
@@ -198,7 +212,15 @@ fun HoloHud(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
                     .background(GlassBg)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
+                    .border(
+                        1.dp,
+                        when (voicePhase) {
+                            VoicePhase.LISTENING -> ListenEmerald.copy(alpha = 0.7f)
+                            VoicePhase.THINKING -> ThinkViolet.copy(alpha = 0.7f)
+                            else -> GlassBorder
+                        },
+                        RoundedCornerShape(14.dp)
+                    )
                     .clickable { selectedTab = 2; showDrawer = true }
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
@@ -206,7 +228,14 @@ fun HoloHud(
                     modifier = Modifier
                         .size(8.dp)
                         .clip(CircleShape)
-                        .background(if (mcpConnected) Color(0xFF22C55E) else Color(0xFFF59E0B))
+                        .background(
+                            when {
+                                voicePhase == VoicePhase.LISTENING -> ListenEmerald
+                                voicePhase == VoicePhase.THINKING -> ThinkViolet
+                                mcpConnected -> Color(0xFF22C55E)
+                                else -> Color(0xFFF59E0B)
+                            }
+                        )
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
@@ -221,16 +250,34 @@ fun HoloHud(
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
-                    onClick = onPushToTalk,
+                    onClick = if (voicePhase == VoicePhase.LISTENING) onStopListening else onPushToTalk,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isListening) Color(0xFFEF4444) else Color(0xFF16A34A)
+                        containerColor = when (voicePhase) {
+                            VoicePhase.LISTENING -> Color(0xFF059669)
+                            VoicePhase.THINKING -> Color(0xFF7C3AED)
+                            VoicePhase.SPEAKING -> Color(0xFF0891B2)
+                            VoicePhase.IDLE -> Color(0xFF16A34A)
+                        }
                     )
                 ) {
-                    Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(
+                        if (voicePhase == VoicePhase.LISTENING) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Spacer(Modifier.width(5.dp))
-                    Text(if (isListening) "Listening" else "Talk", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(
+                        text = when (voicePhase) {
+                            VoicePhase.LISTENING -> "Listening"
+                            VoicePhase.THINKING -> "Thinking"
+                            VoicePhase.SPEAKING -> "Speaking"
+                            VoicePhase.IDLE -> "Talk"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
                 }
                 Button(
                     onClick = { showDrawer = !showDrawer },
@@ -251,8 +298,8 @@ fun HoloHud(
             }
         }
 
-        // Live assistant reply bubble
-        if (lastReply.isNotBlank() && !showDrawer) {
+        // Live assistant reply bubble (when not actively listening)
+        if (lastReply.isNotBlank() && !showDrawer && voicePhase != VoicePhase.LISTENING) {
             Text(
                 text = lastReply,
                 color = Color.White,
@@ -267,9 +314,27 @@ fun HoloHud(
             )
         }
 
-        // Always-visible Quick Action Rail (sits neatly above the hinge crease in the upper half)
+        // Upfront Unified Active Voice Mode Capsule (replaces Quick Action Rail during Listening/Thinking/Speaking)
         AnimatedVisibility(
-            visible = !showDrawer,
+            visible = !showDrawer && isVoiceActive,
+            enter = fadeIn() + slideInVertically { it / 3 },
+            exit = fadeOut() + slideOutVertically { it / 3 },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(bottom = 26.dp, start = 16.dp, end = 16.dp)
+        ) {
+            ActiveVoiceCapsule(
+                phase = voicePhase,
+                level = voiceLevel,
+                partialTranscript = partialTranscript,
+                actorName = activeCast.displayName.substringBefore(" ("),
+                onStop = onStopListening
+            )
+        }
+
+        // Always-visible Quick Action Rail (shown when Voice is IDLE and drawer is closed)
+        AnimatedVisibility(
+            visible = !showDrawer && !isVoiceActive,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -344,7 +409,7 @@ fun HoloHud(
             }
         }
 
-        // Animated Glassmorphic Slide-Down Menu Drawer (stays inside upper half for Fold 8 ergonomics)
+        // Animated Glassmorphic Slide-Down Menu Drawer
         AnimatedVisibility(
             visible = showDrawer,
             enter = fadeIn() + slideInVertically { -it / 4 },
@@ -364,7 +429,6 @@ fun HoloHud(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Full-width Segmented Pill Navigation Bar
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -408,7 +472,6 @@ fun HoloHud(
                     }
                 }
 
-                // Scrollable tab content area
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -649,6 +712,142 @@ fun HoloHud(
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * High-clarity, glassmorphic Active Voice Mode capsule synchronized with the 3D
+ * Listen/Think/Speak stage aura and animated in real time by microphone RMS.
+ */
+@Composable
+private fun ActiveVoiceCapsule(
+    phase: VoicePhase,
+    level: Float,
+    partialTranscript: String,
+    actorName: String,
+    onStop: () -> Unit
+) {
+    val accent = when (phase) {
+        VoicePhase.LISTENING -> ListenEmerald
+        VoicePhase.THINKING -> ThinkViolet
+        VoicePhase.SPEAKING -> CyanGlow
+        VoicePhase.IDLE -> CyanGlow
+    }
+    val headline = when (phase) {
+        VoicePhase.LISTENING -> "LISTENING"
+        VoicePhase.THINKING -> "THINKING"
+        VoicePhase.SPEAKING -> "$actorName SPEAKING"
+        VoicePhase.IDLE -> ""
+    }
+    val subtitle = when (phase) {
+        VoicePhase.LISTENING -> if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "$actorName is tuned in — speak now..."
+        VoicePhase.THINKING -> "Processing your request on MacBook..."
+        VoicePhase.SPEAKING -> "Responding aloud"
+        VoicePhase.IDLE -> ""
+    }
+
+    val infiniteTransition = rememberInfiniteTransition(label = "voice_wave")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.283185f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "wave_phase"
+    )
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xE607111C))
+            .border(1.5.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        // Pulsing status beacon
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(accent.copy(alpha = 0.18f))
+                .border(1.5.dp, accent, CircleShape)
+        ) {
+            Icon(
+                if (phase == VoicePhase.LISTENING) Icons.Rounded.Mic else Icons.Rounded.GraphicEq,
+                contentDescription = headline,
+                tint = accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        // Upfront status title + live partial transcript
+        Column(modifier = Modifier.weight(1f, fill = false)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Text(
+                    text = headline,
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = 1.1.sp
+                )
+            }
+            Text(
+                text = subtitle,
+                color = Color.White,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // 9-bar live reactive equalizer matching the 3D circular spectrum halo
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.height(28.dp)
+        ) {
+            for (i in 0 until 9) {
+                val shape = 1f - abs(i - 4) * 0.14f
+                val osc = abs(sin(wavePhase + i * 0.75f))
+                val energy = if (phase == VoicePhase.THINKING) 0.35f + 0.35f * osc else (0.18f + level * 0.85f) * (0.4f + 0.6f * osc)
+                val barDp = (6f + 22f * (energy * shape).coerceIn(0f, 1f)).dp
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .height(barDp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(accent)
+                )
+            }
+        }
+
+        if (phase == VoicePhase.LISTENING) {
+            Surface(
+                onClick = onStop,
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0x33EF4444),
+                border = BorderStroke(1.dp, Color(0xAAEF4444))
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Stop, contentDescription = "Stop listening", tint = Color(0xFFFCA5A5), modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("Stop", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
