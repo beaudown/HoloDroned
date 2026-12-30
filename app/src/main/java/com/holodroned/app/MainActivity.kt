@@ -198,6 +198,10 @@ class MainActivity : ComponentActivity() {
                         },
                         onSelectDance = { danceStyle = it; renderer.danceStyle = it },
                         onSpawnLantern = { renderer.spawnLantern() },
+                        onWave = {
+                            renderer.brain.trigger(Act.WAVE, System.nanoTime() / 1e9)
+                            voiceAudio.playChirp(activeCast.voicePitch)
+                        },
                         onSpeedChange = { speedKmh = it; renderer.realObjectSpeedKmh = it },
                         onDirectionChange = { direction = it; renderer.travelDirection = it },
                         onWeatherChange = { weather = it; renderer.weatherIntensity = it },
