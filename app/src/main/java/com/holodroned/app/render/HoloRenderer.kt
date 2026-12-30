@@ -8,11 +8,13 @@ import android.os.VibratorManager
 import android.view.Choreographer
 import android.view.SurfaceView
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Material
+import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
@@ -55,6 +57,16 @@ enum class StageMode(val label: String) {
 enum class TravelDirection(val label: String) { LEFT("Left"), RIGHT("Right"), AWAY("Away"), TOWARD("Toward") }
 
 data class Lantern(val entity: Int, var x: Float, var y: Float, var z: Float, var vy: Float, var age: Float, val seed: Float, var knocked: Boolean = false)
+
+private data class AmbientMote(
+    val entity: Int,
+    var angle: Float,
+    val radius: Float,
+    var y: Float,
+    val speed: Float,
+    val phase: Float,
+    val size: Float
+)
 
 class HoloRenderer(
     private val context: Context,
@@ -106,24 +118,32 @@ class HoloRenderer(
     var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM)
         private set
     private var partnerActor: ProceduralPuppetActor? = null
+    private var activeAccentRgb: FloatArray = CastMember.PIM.accentRgb.copyOf()
 
     private val lanterns = mutableListOf<Lantern>()
-    private val lanternMat = floatArrayOf(1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f)
+    private val ambientMotes = mutableListOf<AmbientMote>()
+    private val tempMat = FloatArray(16)
     private var lastFrameNanos: Long = 0L
     private var beatPhase: Float = 0f
     private var turntableAngle: Float = 0f
+    private var stageTimeSec: Float = 0f
     private var running: Boolean = false
     private var screenWidthMeters: Float = 0.1541f
     private var screenHeightMeters: Float = 0.1163f
 
     private val vibrator = (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+
     private val keyLightEntity = EntityManager.get().create()
-    private val skybox: Skybox = Skybox.Builder().color(0.02f, 0.025f, 0.045f, 1.0f).build(engine)
+    private val rimLightEntity = EntityManager.get().create()
+    private val fillLightEntity = EntityManager.get().create()
+    private val stageGlowLightEntity = EntityManager.get().create()
+
+    private val skybox: Skybox = Skybox.Builder().color(0.015f, 0.02f, 0.042f, 1.0f).build(engine)
     private val indirectLight: IndirectLight = IndirectLight.Builder()
         .irradiance(3, floatArrayOf(
-            0.65f, 0.68f, 0.76f,
-            0.18f, 0.22f, 0.30f,
+            0.70f, 0.74f, 0.84f,
+            0.20f, 0.26f, 0.36f,
             0.00f, 0.00f, 0.00f,
             0.00f, 0.00f, 0.00f,
             0.00f, 0.00f, 0.00f,
@@ -132,56 +152,149 @@ class HoloRenderer(
             0.00f, 0.00f, 0.00f,
             0.00f, 0.00f, 0.00f
         ))
-        .intensity(28_000f)
+        .intensity(32_000f)
         .build(engine)
+    private val colorGrading: ColorGrading = ColorGrading.Builder()
+        .toneMapping(ColorGrading.ToneMapping.ACES)
+        .contrast(1.08f)
+        .saturation(1.14f)
+        .build(engine)
+
     private val stageEntities = mutableListOf<Int>()
+    private var ringInnerEntity: Int = 0
+    private var ringOuterEntity: Int = 0
+    private var ringInnerMat: MaterialInstance? = null
+    private var ringOuterMat: MaterialInstance? = null
 
     init {
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
-            clearColor = doubleArrayOf(0.02, 0.025, 0.045, 1.0)
+            clearColor = doubleArrayOf(0.015, 0.02, 0.042, 1.0)
         }
         scene.skybox = skybox
         scene.indirectLight = indirectLight
-        upperView.scene = scene; upperView.camera = upperCamera
-        lowerView.scene = scene; lowerView.camera = lowerCamera
+        configureView(upperView, upperCamera)
+        configureView(lowerView, lowerCamera)
         setupLighting()
-        setupStageFloor()
+        setupHolographicStage()
         setupSurface()
     }
 
-    private fun setupStageFloor() {
+    private fun configureView(view: View, camera: Camera) {
+        view.scene = scene
+        view.camera = camera
+        view.colorGrading = colorGrading
+        view.antiAliasing = View.AntiAliasing.FXAA
+        view.dithering = View.Dithering.TEMPORAL
+        view.shadowType = View.ShadowType.PCF
+        view.isShadowingEnabled = true
+        view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
+            enabled = true
+            sampleCount = 4
+        }
+        view.bloomOptions = View.BloomOptions().apply {
+            enabled = true
+            strength = 0.26f
+            resolution = 360
+            levels = 6
+            threshold = true
+            highlight = 1.0f
+        }
+        view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
+            enabled = true
+            radius = 0.04f
+            intensity = 1.3f
+            quality = View.QualityLevel.HIGH
+        }
+    }
+
+    private fun setupHolographicStage() {
         val mat = clayMaterial ?: return
         val tm = engine.transformManager
-        val m = FloatArray(16)
 
-        val floorMat = mat.createInstance().apply {
-            setParameter("baseColor", 0.07f, 0.09f, 0.14f, 1f)
-            setParameter("roughness", 0.42f)
-            setParameter("metallic", 0.20f)
+        // Glossy obsidian stage deck filling the lower display
+        val deckMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.04f, 0.055f, 0.095f, 1f)
+            setParameter("roughness", 0.22f)
+            setParameter("metallic", 0.45f)
             setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
-        val floorEntity = meshFactory.createBoxEntity(floorMat, castShadows = false, receiveShadows = true)
-        Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, 0f, -0.003f, 0.055f)
-        Matrix.scaleM(m, 0, 0.22f, 0.004f, 0.16f)
-        tm.setTransform(tm.getInstance(floorEntity), m)
-        scene.addEntity(floorEntity)
-        stageEntities += floorEntity
+        val deckEntity = meshFactory.createBoxEntity(deckMat, castShadows = false, receiveShadows = true)
+        Matrix.setIdentityM(tempMat, 0)
+        Matrix.translateM(tempMat, 0, 0f, -0.0045f, 0.052f)
+        Matrix.scaleM(tempMat, 0, 0.24f, 0.004f, 0.18f)
+        tm.setTransform(tm.getInstance(deckEntity), tempMat)
+        scene.addEntity(deckEntity)
+        stageEntities += deckEntity
 
-        val padMat = mat.createInstance().apply {
-            setParameter("baseColor", 0.12f, 0.16f, 0.24f, 1f)
-            setParameter("roughness", 0.30f)
-            setParameter("metallic", 0.35f)
-            setParameter("emissiveColor", 0.02f, 0.14f, 0.22f, 0.45f)
+        // Outer metallic circular plinth
+        val outerPedestalMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.09f, 0.12f, 0.19f, 1f)
+            setParameter("roughness", 0.18f)
+            setParameter("metallic", 0.72f)
+            setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
-        val padEntity = meshFactory.createBoxEntity(padMat, castShadows = false, receiveShadows = true)
-        Matrix.setIdentityM(m, 0)
-        Matrix.translateM(m, 0, 0f, -0.0008f, 0.032f)
-        Matrix.scaleM(m, 0, 0.088f, 0.0016f, 0.088f)
-        tm.setTransform(tm.getInstance(padEntity), m)
-        scene.addEntity(padEntity)
-        stageEntities += padEntity
+        val outerPedestal = meshFactory.createCylinderEntity(outerPedestalMat, castShadows = false, receiveShadows = true)
+        Matrix.setIdentityM(tempMat, 0)
+        Matrix.translateM(tempMat, 0, 0f, -0.0018f, 0.034f)
+        Matrix.scaleM(tempMat, 0, 0.112f, 0.0022f, 0.112f)
+        tm.setTransform(tm.getInstance(outerPedestal), tempMat)
+        scene.addEntity(outerPedestal)
+        stageEntities += outerPedestal
+
+        // Inner elevated reflective stage disc
+        val innerPedestalMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.11f, 0.15f, 0.24f, 1f)
+            setParameter("roughness", 0.14f)
+            setParameter("metallic", 0.65f)
+            setParameter("emissiveColor", 0.01f, 0.06f, 0.10f, 0.35f)
+        }
+        val innerPedestal = meshFactory.createCylinderEntity(innerPedestalMat, castShadows = false, receiveShadows = true)
+        Matrix.setIdentityM(tempMat, 0)
+        Matrix.translateM(tempMat, 0, 0f, -0.0005f, 0.034f)
+        Matrix.scaleM(tempMat, 0, 0.076f, 0.0012f, 0.076f)
+        tm.setTransform(tm.getInstance(innerPedestal), tempMat)
+        scene.addEntity(innerPedestal)
+        stageEntities += innerPedestal
+
+        // Dual counter-rotating glowing holographic energy rings (HDR Bloom enabled)
+        ringInnerMat = mat.createInstance().apply {
+            setParameter("baseColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 1f)
+            setParameter("roughness", 0.15f)
+            setParameter("metallic", 0.1f)
+            setParameter("emissiveColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 2.6f)
+        }
+        ringInnerEntity = meshFactory.createTorusEntity(ringInnerMat!!, castShadows = false, receiveShadows = false)
+        scene.addEntity(ringInnerEntity)
+        stageEntities += ringInnerEntity
+
+        ringOuterMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.30f, 0.62f, 1.0f, 1f)
+            setParameter("roughness", 0.15f)
+            setParameter("metallic", 0.1f)
+            setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f)
+        }
+        ringOuterEntity = meshFactory.createTorusEntity(ringOuterMat!!, castShadows = false, receiveShadows = false)
+        scene.addEntity(ringOuterEntity)
+        stageEntities += ringOuterEntity
+
+        // 16 floating ambient holographic fireflies/motes
+        val moteMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.72f, 0.94f, 1.0f, 1f)
+            setParameter("roughness", 0.2f)
+            setParameter("metallic", 0.0f)
+            setParameter("emissiveColor", 0.40f, 0.88f, 1.0f, 2.8f)
+        }
+        for (i in 0 until 16) {
+            val e = meshFactory.createSphereEntity(moteMat, castShadows = false, receiveShadows = false)
+            scene.addEntity(e)
+            val ang = (i * 2.39996f)
+            val rad = 0.036f + (i % 5) * 0.011f
+            val y0 = 0.006f + (i % 8) * 0.012f
+            val spd = 0.25f + (i % 4) * 0.12f
+            val sz = 0.0018f + (i % 3) * 0.0007f
+            ambientMotes += AmbientMote(e, ang, rad, y0, spd, i * 0.9f, sz)
+        }
     }
 
     private fun loadCompiledMaterial(assetPath: String): Material? = runCatching {
@@ -191,21 +304,50 @@ class HoloRenderer(
     }.getOrNull()
 
     private fun setupLighting() {
+        // Warm studio key light with soft PCF shadows
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(1.0f, 0.96f, 0.90f)
-            .intensity(95_000f)
-            .direction(-0.25f, -0.85f, -0.45f)
+            .intensity(98_000f)
+            .direction(-0.28f, -0.82f, -0.50f)
             .castShadows(true)
             .build(engine, keyLightEntity)
         scene.addEntity(keyLightEntity)
 
-        val rimLight = EntityManager.get().create()
+        // Cool electric cyan rim light for razor-sharp silhouette edge separation
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
-            .color(0.45f, 0.72f, 1.0f)
-            .intensity(35_000f)
-            .direction(0.30f, -0.40f, 0.85f)
-            .build(engine, rimLight)
-        scene.addEntity(rimLight)
+            .color(0.35f, 0.78f, 1.0f)
+            .intensity(48_000f)
+            .direction(0.35f, -0.35f, 0.86f)
+            .build(engine, rimLightEntity)
+        scene.addEntity(rimLightEntity)
+
+        // Soft magenta-violet opposing fill light for cinematic 3-point depth
+        LightManager.Builder(LightManager.Type.DIRECTIONAL)
+            .color(0.72f, 0.45f, 1.0f)
+            .intensity(18_000f)
+            .direction(-0.75f, -0.25f, 0.60f)
+            .build(engine, fillLightEntity)
+        scene.addEntity(fillLightEntity)
+
+        // Dynamic holographic stage point light illuminating the character from below
+        LightManager.Builder(LightManager.Type.POINT)
+            .color(activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2])
+            .intensity(1400f)
+            .falloff(0.32f)
+            .position(0f, 0.012f, 0.034f)
+            .build(engine, stageGlowLightEntity)
+        scene.addEntity(stageGlowLightEntity)
+    }
+
+    private fun updateStageAccentColor(rgb: FloatArray) {
+        activeAccentRgb = rgb.copyOf()
+        ringInnerMat?.apply {
+            setParameter("baseColor", rgb[0], rgb[1], rgb[2], 1f)
+            setParameter("emissiveColor", rgb[0], rgb[1], rgb[2], 2.6f)
+        }
+        val lm = engine.lightManager
+        val glowInst = lm.getInstance(stageGlowLightEntity)
+        if (glowInst != 0) lm.setColor(glowInst, rgb[0], rgb[1], rgb[2])
     }
 
     private fun setupSurface() {
@@ -244,6 +386,7 @@ class HoloRenderer(
     fun selectCastMember(member: CastMember) {
         activeActor.destroy(engine, scene)
         activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member)
+        updateStageAccentColor(member.accentRgb)
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
         voiceAudio.playChirp(member.voicePitch)
     }
@@ -252,7 +395,7 @@ class HoloRenderer(
         duetEnabled = enabled
         partnerActor?.destroy(engine, scene)
         partnerActor = if (enabled) {
-            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.052f)
+            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f)
         } else null
     }
 
@@ -264,16 +407,16 @@ class HoloRenderer(
     }
 
     fun spawnLantern() {
-        if (lanterns.size >= 7 || clayMaterial == null) return
+        if (lanterns.size >= 8 || clayMaterial == null) return
         val mi = clayMaterial.createInstance().apply {
-            setParameter("baseColor", 1.0f, 0.77f, 0.42f, 1f)
-            setParameter("roughness", 0.4f)
+            setParameter("baseColor", 1.0f, 0.80f, 0.44f, 1f)
+            setParameter("roughness", 0.25f)
             setParameter("metallic", 0.0f)
-            setParameter("emissiveColor", 1.0f, 0.68f, 0.25f, 2.0f)
+            setParameter("emissiveColor", 1.0f, 0.68f, 0.24f, 3.2f)
         }
-        val e = meshFactory.createBoxEntity(mi, castShadows = false)
+        val e = meshFactory.createSphereEntity(mi, castShadows = false, receiveShadows = false)
         scene.addEntity(e)
-        lanterns += Lantern(e, 0f, -0.04f, 0.01f, 0.025f, 0f, lanterns.size * 1.7f)
+        lanterns += Lantern(e, 0f, 0.004f, 0.034f, 0.024f, 0f, lanterns.size * 1.7f)
         brain.trigger(Act.OFFER, System.nanoTime() / 1e9)
     }
 
@@ -286,8 +429,7 @@ class HoloRenderer(
         if (stageMode == StageMode.REAL_OBJECT && lowerTouchLockout) return
         brain.trigger(Act.GIGGLE, System.nanoTime() / 1e9)
         voiceAudio.playChirp(1.2f)
-        // Ripple repulsion on active lanterns
-        lanterns.forEach { it.vy -= 0.015f; it.knocked = false }
+        lanterns.forEach { it.vy += 0.018f; it.knocked = false }
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -297,13 +439,20 @@ class HoloRenderer(
         val dt = if (lastFrameNanos == 0L) 1f / 60f
         else ((frameTimeNanos - lastFrameNanos) / 1e9).toFloat().coerceIn(0.001f, 0.1f)
         lastFrameNanos = frameTimeNanos
+        stageTimeSec += dt
         val tSec = frameTimeNanos / 1e9
 
-        // Thermal governor: scale lighting/AA cleanly if device warms up
+        // Thermal governor & live audio/beat-reactive stage lighting
         val isHot = powerManager.currentThermalStatus >= PowerManager.THERMAL_STATUS_MODERATE
         val lm = engine.lightManager
         val keyInst = lm.getInstance(keyLightEntity)
-        lm.setIntensity(keyInst, if (nightLightEnabled) 22_000f else if (isHot) 75_000f else 95_000f)
+        lm.setIntensity(keyInst, if (nightLightEnabled) 24_000f else if (isHot) 78_000f else 98_000f)
+
+        val glowInst = lm.getInstance(stageGlowLightEntity)
+        if (glowInst != 0) {
+            val pulse = 1.0f + 0.25f * sin(stageTimeSec * 2.4f) + voiceAudio.talkAmplitude * 0.85f
+            lm.setIntensity(glowInst, (if (nightLightEnabled) 950f else 1450f) * pulse)
+        }
 
         val hinge = hingeStateProvider()
         val wPx = surfaceView.width
@@ -343,6 +492,7 @@ class HoloRenderer(
         activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0.50f)
         partnerActor?.applyPose(pose, 1f, brain.facing, dt, 0.46f, 0.52f)
 
+        stepHolographicStage(dt)
         stepLanterns(dt)
 
         val sc = swapChain ?: return
@@ -370,6 +520,41 @@ class HoloRenderer(
         renderer.endFrame()
     }
 
+    private fun stepHolographicStage(dt: Float) {
+        val tm = engine.transformManager
+        val audioBoost = 1f + voiceAudio.talkAmplitude * 0.08f
+
+        if (ringInnerEntity != 0) {
+            val s = 0.082f * audioBoost
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, 0f, 0.0012f + sin(stageTimeSec * 2.0f) * 0.0008f, 0.034f)
+            Matrix.rotateM(tempMat, 0, stageTimeSec * 26f, 0f, 1f, 0f)
+            Matrix.scaleM(tempMat, 0, s, 0.045f, s)
+            tm.setTransform(tm.getInstance(ringInnerEntity), tempMat)
+        }
+        if (ringOuterEntity != 0) {
+            val s = 0.118f * (1f + sin(stageTimeSec * 1.4f) * 0.015f)
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, 0f, 0.0004f, 0.034f)
+            Matrix.rotateM(tempMat, 0, -stageTimeSec * 14f, 0f, 1f, 0f)
+            Matrix.scaleM(tempMat, 0, s, 0.04f, s)
+            tm.setTransform(tm.getInstance(ringOuterEntity), tempMat)
+        }
+
+        for (m in ambientMotes) {
+            m.angle += m.speed * dt
+            m.y += (0.007f + voiceAudio.talkAmplitude * 0.01f) * dt
+            if (m.y > 0.105f) m.y = 0.003f
+            val x = cos(m.angle) * m.radius
+            val z = 0.034f + sin(m.angle) * m.radius
+            val twinkle = m.size * (0.75f + 0.35f * sin(stageTimeSec * 3.5f + m.phase))
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, x, m.y, z)
+            Matrix.scaleM(tempMat, 0, twinkle, twinkle, twinkle)
+            tm.setTransform(tm.getInstance(m.entity), tempMat)
+        }
+    }
+
     private fun stepLanterns(dt: Float) {
         val tm = engine.transformManager
         val iter = lanterns.iterator()
@@ -377,18 +562,18 @@ class HoloRenderer(
             val l = iter.next()
             l.age += dt
             l.vy += (0.022f - l.vy) * (dt * 1.2f).coerceAtMost(1f)
-            l.x += sin(l.age * 0.9f + l.seed) * 0.004f * dt
-            l.z += cos(l.age * 0.7f + l.seed * 1.3f) * 0.003f * dt
+            l.x += sin(l.age * 0.9f + l.seed) * 0.005f * dt
+            l.z += cos(l.age * 0.7f + l.seed * 1.3f) * 0.004f * dt
             l.y += l.vy * dt
-            if (l.y >= 0.08f) {
-                l.y = 0.08f
+            if (l.y >= 0.088f) {
+                l.y = 0.088f
                 if (!l.knocked) { l.knocked = true; triggerKnockHaptic(false) }
-                l.vy = -0.005f
+                l.vy = -0.006f
             }
-            Matrix.setIdentityM(lanternMat, 0)
-            Matrix.translateM(lanternMat, 0, l.x, l.y, l.z)
-            Matrix.scaleM(lanternMat, 0, 0.012f, 0.018f, 0.012f)
-            tm.setTransform(tm.getInstance(l.entity), lanternMat)
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, l.x, l.y, l.z)
+            Matrix.scaleM(tempMat, 0, 0.014f, 0.018f, 0.014f)
+            tm.setTransform(tm.getInstance(l.entity), tempMat)
             if (l.age > 25f) {
                 scene.removeEntities(intArrayOf(l.entity))
                 engine.destroyEntity(l.entity)
@@ -409,6 +594,18 @@ class HoloRenderer(
             EntityManager.get().destroy(it)
         }
         stageEntities.clear()
+        ambientMotes.forEach {
+            scene.removeEntities(intArrayOf(it.entity))
+            engine.destroyEntity(it.entity)
+            EntityManager.get().destroy(it.entity)
+        }
+        ambientMotes.clear()
+        listOf(keyLightEntity, rimLightEntity, fillLightEntity, stageGlowLightEntity).forEach {
+            scene.removeEntities(intArrayOf(it))
+            engine.destroyEntity(it)
+            EntityManager.get().destroy(it)
+        }
+        engine.destroyColorGrading(colorGrading)
         engine.destroyIndirectLight(indirectLight)
         engine.destroySkybox(skybox)
         meshFactory.destroy()
