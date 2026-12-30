@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.os.SystemClock
+import android.util.Size
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -22,19 +25,39 @@ import com.holodroned.app.core.FaceBox
 import com.holodroned.app.core.Vec3
 import java.util.concurrent.Executors
 
+/**
+ * Low-power, low-allocation front-camera face tracker.
+ * Caps analysis resolution to 320x240, throttles inference to ~20 Hz,
+ * recycles intermediate bitmaps immediately, and falls back to CPU delegate if GPU fails.
+ */
 class EyeTracker(
     private val context: Context,
     private val onDetections: (List<Pair<Vec3, Float?>>, Double) -> Unit
 ) {
     private val executor = Executors.newSingleThreadExecutor()
     private var landmarker: FaceLandmarker? = null
+    private val rotMatrix = Matrix()
+    private var lastAnalyzeMs: Long = 0L
+
+    companion object {
+        private const val MIN_INTERVAL_MS = 50L // ~20 Hz cap for battery & thermal efficiency
+    }
 
     fun start(lifecycleOwner: LifecycleOwner) {
         initLandmarker()
         val providerFuture = ProcessCameraProvider.getInstance(context)
         providerFuture.addListener({
             val provider = providerFuture.get()
+            val resSelector = ResolutionSelector.Builder()
+                .setResolutionStrategy(
+                    ResolutionStrategy(
+                        Size(320, 240),
+                        ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                    )
+                )
+                .build()
             val analysis = ImageAnalysis.Builder()
+                .setResolutionSelector(resSelector)
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .build()
                 .also { it.setAnalyzer(executor, ::analyzeFrame) }
@@ -52,28 +75,35 @@ class EyeTracker(
 
     private fun initLandmarker() {
         if (landmarker != null) return
-        runCatching {
-            val base = BaseOptions.builder()
-                .setDelegate(Delegate.GPU)
-                .setModelAssetPath("face_landmarker.task")
-                .build()
-            val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
-                .setBaseOptions(base)
-                .setRunningMode(RunningMode.LIVE_STREAM)
-                .setNumFaces(2)
-                .setOutputFaceBlendshapes(false)
-                .setResultListener(::handleResult)
-                .build()
-            landmarker = FaceLandmarker.createFromOptions(context, opts)
-        }
+        landmarker = createLandmarker(Delegate.GPU) ?: createLandmarker(Delegate.CPU)
     }
+
+    private fun createLandmarker(delegate: Delegate): FaceLandmarker? = runCatching {
+        val base = BaseOptions.builder()
+            .setDelegate(delegate)
+            .setModelAssetPath("face_landmarker.task")
+            .build()
+        val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(base)
+            .setRunningMode(RunningMode.LIVE_STREAM)
+            .setNumFaces(2)
+            .setOutputFaceBlendshapes(false)
+            .setResultListener(::handleResult)
+            .build()
+        FaceLandmarker.createFromOptions(context, opts)
+    }.getOrNull()
 
     private fun analyzeFrame(proxy: ImageProxy) {
         try {
             val lm = landmarker ?: return
+            val nowMs = SystemClock.uptimeMillis()
+            if (nowMs - lastAnalyzeMs < MIN_INTERVAL_MS) return
+            lastAnalyzeMs = nowMs
+
             val bmp = proxy.toBitmap()
             val rotated = rotateAndMirror(bmp, proxy.imageInfo.rotationDegrees.toFloat())
-            lm.detectAsync(BitmapImageBuilder(rotated).build(), SystemClock.uptimeMillis())
+            if (rotated !== bmp) bmp.recycle()
+            lm.detectAsync(BitmapImageBuilder(rotated).build(), nowMs)
         } finally {
             proxy.close()
         }
@@ -83,7 +113,7 @@ class EyeTracker(
         val w = input.width.toFloat().coerceAtLeast(1f)
         val h = input.height.toFloat().coerceAtLeast(1f)
         val tSec = SystemClock.uptimeMillis() / 1000.0
-        val out = mutableListOf<Pair<Vec3, Float?>>()
+        val out = ArrayList<Pair<Vec3, Float?>>(result.faceLandmarks().size)
         for (face in result.faceLandmarks()) {
             if (face.size < 468) continue
             var minX = 1f; var maxX = 0f; var minY = 1f; var maxY = 0f
@@ -98,7 +128,9 @@ class EyeTracker(
     }
 
     private fun rotateAndMirror(src: Bitmap, deg: Float): Bitmap {
-        val m = Matrix().apply { postRotate(deg); postScale(-1f, 1f) }
-        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, false)
+        rotMatrix.reset()
+        rotMatrix.postRotate(deg)
+        rotMatrix.postScale(-1f, 1f)
+        return Bitmap.createBitmap(src, 0, 0, src.width, src.height, rotMatrix, false)
     }
 }
