@@ -34,13 +34,14 @@ enum class AiBackend(val label: String) {
 /**
  * Unified sound & speech engine:
  * - Offline Tinyfolk-style procedural synth (chirp + lantern knock via AudioTrack)
- * - On-device Android SpeechRecognizer + TextToSpeech
- * - Real-time talk & live microphone RMS amplitude pulse for jaw/head/stage-ring reactivity
+ * - On-device Android SpeechRecognizer (with live partial transcripts + RMS) + TextToSpeech
+ * - Real-time talk & live microphone RMS amplitude pulse for jaw/head/3D-spectrum reactivity
  */
 class VoiceAudioEngine(
     private val context: Context,
     private val onTranscript: (String) -> Unit,
-    private val onListeningChanged: (Boolean) -> Unit
+    private val onListeningChanged: (Boolean) -> Unit,
+    private val onPartialTranscript: (String) -> Unit = {}
 ) {
     @Volatile var voiceSource: VoiceSource = VoiceSource.OFFLINE_CHIRPS
     @Volatile var aiBackend: AiBackend = AiBackend.LOCAL_LLM
@@ -76,7 +77,8 @@ class VoiceAudioEngine(
         } else 0f
 
         val targetMic = if (isListeningNow) rawMicRms else 0f
-        listenAmplitude += (targetMic - listenAmplitude) * 0.25f
+        val alpha = if (targetMic > listenAmplitude) 0.42f else 0.18f
+        listenAmplitude += (targetMic - listenAmplitude) * alpha
         if (listenAmplitude < 0.005f && !isListeningNow) listenAmplitude = 0f
     }
 
@@ -168,7 +170,17 @@ class VoiceAudioEngine(
     fun startListening() {
         mainHandler.post {
             if (!SpeechRecognizer.isRecognitionAvailable(context)) return@post
+            if (isListeningNow) {
+                stopListening()
+                return@post
+            }
             recognizer?.destroy()
+            isListeningNow = true
+            rawMicRms = 0.12f
+            onPartialTranscript("")
+            onListeningChanged(true)
+            playChirp(1.38f)
+
             recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
@@ -177,7 +189,7 @@ class VoiceAudioEngine(
                     }
                     override fun onBeginningOfSpeech() = Unit
                     override fun onRmsChanged(rmsdB: Float) {
-                        rawMicRms = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+                        rawMicRms = ((rmsdB + 2f) / 9f).coerceIn(0.06f, 1f)
                     }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() {
@@ -188,6 +200,7 @@ class VoiceAudioEngine(
                     override fun onError(error: Int) {
                         isListeningNow = false
                         rawMicRms = 0f
+                        onPartialTranscript("")
                         onListeningChanged(false)
                     }
                     override fun onResults(results: Bundle?) {
@@ -195,17 +208,32 @@ class VoiceAudioEngine(
                         rawMicRms = 0f
                         onListeningChanged(false)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        onPartialTranscript("")
                         if (!text.isNullOrBlank()) onTranscript(text)
                     }
-                    override fun onPartialResults(partialResults: Bundle?) = Unit
+                    override fun onPartialResults(partialResults: Bundle?) {
+                        val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        if (!partial.isNullOrBlank()) onPartialTranscript(partial)
+                    }
                     override fun onEvent(eventType: Int, params: Bundle?) = Unit
                 })
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 }
                 startListening(intent)
             }
+        }
+    }
+
+    fun stopListening() {
+        mainHandler.post {
+            runCatching { recognizer?.stopListening() }
+            runCatching { recognizer?.cancel() }
+            isListeningNow = false
+            rawMicRms = 0f
+            onPartialTranscript("")
+            onListeningChanged(false)
         }
     }
 
