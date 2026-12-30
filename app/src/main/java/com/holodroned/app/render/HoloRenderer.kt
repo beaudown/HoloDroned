@@ -10,10 +10,12 @@ import android.view.SurfaceView
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
+import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.Material
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
+import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
@@ -117,12 +119,69 @@ class HoloRenderer(
     private val vibrator = (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
     private val keyLightEntity = EntityManager.get().create()
+    private val skybox: Skybox = Skybox.Builder().color(0.02f, 0.025f, 0.045f, 1.0f).build(engine)
+    private val indirectLight: IndirectLight = IndirectLight.Builder()
+        .irradiance(3, floatArrayOf(
+            0.65f, 0.68f, 0.76f,
+            0.18f, 0.22f, 0.30f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f,
+            0.00f, 0.00f, 0.00f
+        ))
+        .intensity(28_000f)
+        .build(engine)
+    private val stageEntities = mutableListOf<Int>()
 
     init {
+        renderer.clearOptions = renderer.clearOptions.apply {
+            clear = true
+            clearColor = floatArrayOf(0.02f, 0.025f, 0.045f, 1.0f)
+        }
+        scene.skybox = skybox
+        scene.indirectLight = indirectLight
         upperView.scene = scene; upperView.camera = upperCamera
         lowerView.scene = scene; lowerView.camera = lowerCamera
         setupLighting()
+        setupStageFloor()
         setupSurface()
+    }
+
+    private fun setupStageFloor() {
+        val mat = clayMaterial ?: return
+        val tm = engine.transformManager
+        val m = FloatArray(16)
+
+        val floorMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.07f, 0.09f, 0.14f, 1f)
+            setParameter("roughness", 0.42f)
+            setParameter("metallic", 0.20f)
+            setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+        }
+        val floorEntity = meshFactory.createBoxEntity(floorMat, castShadows = false, receiveShadows = true)
+        Matrix.setIdentityM(m, 0)
+        Matrix.translateM(m, 0, 0f, -0.003f, 0.055f)
+        Matrix.scaleM(m, 0, 0.22f, 0.004f, 0.16f)
+        tm.setTransform(tm.getInstance(floorEntity), m)
+        scene.addEntity(floorEntity)
+        stageEntities += floorEntity
+
+        val padMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.12f, 0.16f, 0.24f, 1f)
+            setParameter("roughness", 0.30f)
+            setParameter("metallic", 0.35f)
+            setParameter("emissiveColor", 0.02f, 0.14f, 0.22f, 0.45f)
+        }
+        val padEntity = meshFactory.createBoxEntity(padMat, castShadows = false, receiveShadows = true)
+        Matrix.setIdentityM(m, 0)
+        Matrix.translateM(m, 0, 0f, -0.0008f, 0.032f)
+        Matrix.scaleM(m, 0, 0.088f, 0.0016f, 0.088f)
+        tm.setTransform(tm.getInstance(padEntity), m)
+        scene.addEntity(padEntity)
+        stageEntities += padEntity
     }
 
     private fun loadCompiledMaterial(assetPath: String): Material? = runCatching {
@@ -281,8 +340,8 @@ class HoloRenderer(
         if (turntableEnabled) { turntableAngle += dt * 0.7f; pose.spin += turntableAngle }
 
         val mainOffsetX = if (duetEnabled) -0.46f else 0f
-        activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0f)
-        partnerActor?.applyPose(pose, 1f, brain.facing, dt, 0.46f, 0.02f)
+        activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0.50f)
+        partnerActor?.applyPose(pose, 1f, brain.facing, dt, 0.46f, 0.52f)
 
         stepLanterns(dt)
 
@@ -344,6 +403,14 @@ class HoloRenderer(
         uiHelper.detach()
         activeActor.destroy(engine, scene)
         partnerActor?.destroy(engine, scene)
+        stageEntities.forEach {
+            scene.removeEntities(intArrayOf(it))
+            engine.destroyEntity(it)
+            EntityManager.get().destroy(it)
+        }
+        stageEntities.clear()
+        engine.destroyIndirectLight(indirectLight)
+        engine.destroySkybox(skybox)
         meshFactory.destroy()
         clayMaterial?.let { engine.destroyMaterial(it) }
         assetLoader.destroy()
