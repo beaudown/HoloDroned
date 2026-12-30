@@ -43,6 +43,7 @@ import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.TravelDirection
+import com.holodroned.app.render.VoicePhase
 import com.holodroned.app.tracking.EyeTracker
 import com.holodroned.app.tracking.MotionFallback
 import com.holodroned.app.ui.HoloHud
@@ -84,7 +85,9 @@ class MainActivity : ComponentActivity() {
     private var headlights by mutableStateOf(false)
     private var voiceSource by mutableStateOf(VoiceSource.OFFLINE_CHIRPS)
     private var aiBackend by mutableStateOf(AiBackend.LOCAL_LLM)
-    private var isListening by mutableStateOf(false)
+    private var voicePhase by mutableStateOf(VoicePhase.IDLE)
+    private var voiceLevel by mutableFloatStateOf(0f)
+    private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
 
@@ -130,8 +133,14 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onListeningChanged = { listening ->
-                isListening = listening
-                if (listening) renderer.brain.trigger(Act.LISTEN, System.nanoTime() / 1e9)
+                if (listening) {
+                    renderer.brain.trigger(Act.LISTEN, System.nanoTime() / 1e9)
+                } else if (renderer.brain.activeAct == Act.LISTEN) {
+                    renderer.brain.clearAct()
+                }
+            },
+            onPartialTranscript = { partial ->
+                runOnUiThread { partialTranscript = partial }
             }
         )
 
@@ -141,11 +150,16 @@ class MainActivity : ComponentActivity() {
             hingeStateProvider = { hingeController.state.value },
             tiltEyeProvider = { neutral -> motionFallback.tiltEye(neutral) },
             voiceAudio = voiceAudio,
-            onFpsSample = { fps -> runOnUiThread { liveFps = fps } }
+            onFpsSample = { fps -> runOnUiThread { liveFps = fps } },
+            onVoiceTelemetry = { phase, level ->
+                runOnUiThread {
+                    voicePhase = phase
+                    voiceLevel = level
+                }
+            }
         )
         remoteBridge = RemoteBridge(renderer, hingeController, voiceAudio)
 
-        // Restore persisted Cast, StageMode, GraphicsQuality, and MCP WebSocket URL
         lifecycleScope.launch {
             val prefs = runCatching { holoPrefs.data.first() }.getOrNull()
             val restoredCast = prefs?.get(KEY_CAST)?.let { runCatching { CastMember.valueOf(it) }.getOrNull() }
@@ -225,7 +239,9 @@ class MainActivity : ComponentActivity() {
                         headlights = headlights,
                         voiceSource = voiceSource,
                         aiBackend = aiBackend,
-                        isListening = isListening,
+                        voicePhase = voicePhase,
+                        voiceLevel = voiceLevel,
+                        partialTranscript = partialTranscript,
                         mcpConnected = mcpConnected,
                         lastReply = lastReply,
                         trackingPreset = trackingPreset,
@@ -266,6 +282,7 @@ class MainActivity : ComponentActivity() {
                         onSelectVoiceSource = { voiceSource = it; voiceAudio.voiceSource = it },
                         onSelectAiBackend = { aiBackend = it; voiceAudio.aiBackend = it },
                         onPushToTalk = { voiceAudio.startListening() },
+                        onStopListening = { voiceAudio.stopListening() },
                         onConnectMcp = {
                             savedWsUrl = it
                             savePref(KEY_WS_URL, it)
