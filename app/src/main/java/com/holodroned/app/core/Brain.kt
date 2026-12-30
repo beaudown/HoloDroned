@@ -28,7 +28,16 @@ data class Pose(
     var legMinus: Float = 0f,
     var eyesOpen: Float = 1f,
     var talkOpen: Float = 0f
-)
+) {
+    fun reset() {
+        hop = 0f; floatY = 0f; spin = 0f; bob = 0f; squash = 0f
+        lean = 0f; twist = 0f; roll = 0f
+        headPitch = 0f; headYaw = 0f; headRoll = 0f
+        armPlus = 0f; armMinus = 0f; swingPlus = 0f; swingMinus = 0f
+        legPlus = 0f; legMinus = 0f
+        eyesOpen = 1f; talkOpen = 0f
+    }
+}
 
 enum class Act(val durationSec: Float) {
     WAVE(2.3f),
@@ -53,8 +62,8 @@ enum class DanceStyle(val label: String) {
 data class LookTarget(val yaw: Float, val pitch: Float)
 
 /**
- * Character brain with full-body critically damped spring smoothing so every
- * gesture, dance transition, blink, and idle shift flows at 120fps without snapping.
+ * Character brain with full-body critically damped spring smoothing and zero
+ * per-frame Pose allocations so 120Hz animation stays silky with zero GC jitter.
  */
 class Brain(seed: Long = 7L) {
     companion object {
@@ -84,6 +93,11 @@ class Brain(seed: Long = 7L) {
     private val legMinusSpring = Spring1(0f, 14f)
     private val eyesSpring = Spring1(1f, 24f)
     private val talkSpring = Spring1(0f, 22f)
+
+    // Pre-allocated Pose buffers to eliminate per-frame heap churn
+    private val rawPose = Pose()
+    private val outPose = Pose()
+    private val defaultLook = LookTarget(0f, 0.05f)
 
     private var rngState: Long = seed or 1L
     private var nextBlink = 1.5
@@ -129,9 +143,11 @@ class Brain(seed: Long = 7L) {
         look: LookTarget?,
         danceStyle: DanceStyle,
         beat: Float?,
-        talkAmplitude: Float = 0f
+        talkAmplitude: Float = 0f,
+        listenAmplitude: Float = 0f
     ): Pose {
-        val raw = Pose()
+        val raw = rawPose
+        raw.reset()
         val twoPi = 2f * PI.toFloat()
 
         // Organic breathing + subtle idle weight shift and micro-arm sway
@@ -169,7 +185,7 @@ class Brain(seed: Long = 7L) {
             }
         } else glanceTarget = null
 
-        val target = look ?: glanceTarget ?: LookTarget(0f, 0.05f)
+        val target = look ?: glanceTarget ?: defaultLook
         if (abs(target.yaw - facing) > 0.60f) desiredFacing = target.yaw * 0.8f
         else if (look == null && abs(facing) > 0.05f && glanceTarget == null) desiredFacing = 0f
         facing = facingSpring.step(desiredFacing, dt)
@@ -192,6 +208,14 @@ class Brain(seed: Long = 7L) {
             raw.squash += pulse * 0.048f
             raw.headPitch -= pulse * 0.09f
             raw.bob += pulse * 0.014f
+        }
+
+        // Live microphone reactivity when user speaks
+        if (listenAmplitude > 0.03f) {
+            val mic = listenAmplitude.coerceIn(0f, 1f)
+            raw.headRoll += mic * 0.14f
+            raw.lean += mic * 0.08f
+            raw.bob += mic * 0.008f
         }
 
         // Active gesture with smooth cubic envelope
@@ -253,28 +277,27 @@ class Brain(seed: Long = 7L) {
             }
         }
 
-        // Critically damped spring pass over all channels
-        return Pose(
-            hop = hopSpring.step(raw.hop, dt),
-            floatY = floatSpring.step(raw.floatY, dt),
-            spin = raw.spin,
-            bob = bobSpring.step(raw.bob, dt),
-            squash = squashSpring.step(raw.squash, dt),
-            lean = leanSpring.step(raw.lean, dt),
-            twist = twistSpring.step(raw.twist, dt),
-            roll = rollSpring.step(raw.roll, dt),
-            headPitch = headPitch.step(raw.headPitch, dt),
-            headYaw = headYaw.step(raw.headYaw, dt),
-            headRoll = headRoll.step(raw.headRoll, dt),
-            armPlus = armPlusSpring.step(raw.armPlus, dt),
-            armMinus = armMinusSpring.step(raw.armMinus, dt),
-            swingPlus = swingPlusSpring.step(raw.swingPlus, dt),
-            swingMinus = swingMinusSpring.step(raw.swingMinus, dt),
-            legPlus = legPlusSpring.step(raw.legPlus, dt),
-            legMinus = legMinusSpring.step(raw.legMinus, dt),
-            eyesOpen = eyesSpring.step(raw.eyesOpen, dt),
-            talkOpen = talkSpring.step(raw.talkOpen, dt)
-        )
+        // Critically damped spring pass written into pre-allocated outPose
+        outPose.hop = hopSpring.step(raw.hop, dt)
+        outPose.floatY = floatSpring.step(raw.floatY, dt)
+        outPose.spin = raw.spin
+        outPose.bob = bobSpring.step(raw.bob, dt)
+        outPose.squash = squashSpring.step(raw.squash, dt)
+        outPose.lean = leanSpring.step(raw.lean, dt)
+        outPose.twist = twistSpring.step(raw.twist, dt)
+        outPose.roll = rollSpring.step(raw.roll, dt)
+        outPose.headPitch = headPitch.step(raw.headPitch, dt)
+        outPose.headYaw = headYaw.step(raw.headYaw, dt)
+        outPose.headRoll = headRoll.step(raw.headRoll, dt)
+        outPose.armPlus = armPlusSpring.step(raw.armPlus, dt)
+        outPose.armMinus = armMinusSpring.step(raw.armMinus, dt)
+        outPose.swingPlus = swingPlusSpring.step(raw.swingPlus, dt)
+        outPose.swingMinus = swingMinusSpring.step(raw.swingMinus, dt)
+        outPose.legPlus = legPlusSpring.step(raw.legPlus, dt)
+        outPose.legMinus = legMinusSpring.step(raw.legMinus, dt)
+        outPose.eyesOpen = eyesSpring.step(raw.eyesOpen, dt)
+        outPose.talkOpen = talkSpring.step(raw.talkOpen, dt)
+        return outPose
     }
 
     private fun applyDance(p: Pose, style: DanceStyle, beat: Float, a: Float) {
