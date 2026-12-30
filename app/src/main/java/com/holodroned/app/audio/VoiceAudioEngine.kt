@@ -15,6 +15,7 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -34,7 +35,7 @@ enum class AiBackend(val label: String) {
  * Unified sound & speech engine:
  * - Offline Tinyfolk-style procedural synth (chirp + lantern knock via AudioTrack)
  * - On-device Android SpeechRecognizer + TextToSpeech
- * - Real-time talk amplitude pulse for jaw/head/squash animation
+ * - Real-time talk & live microphone RMS amplitude pulse for jaw/head/stage-ring reactivity
  */
 class VoiceAudioEngine(
     private val context: Context,
@@ -44,9 +45,13 @@ class VoiceAudioEngine(
     @Volatile var voiceSource: VoiceSource = VoiceSource.OFFLINE_CHIRPS
     @Volatile var aiBackend: AiBackend = AiBackend.LOCAL_LLM
     @Volatile var talkAmplitude: Float = 0f; private set
+    @Volatile var listenAmplitude: Float = 0f; private set
     @Volatile var isSpeaking: Boolean = false; private set
+    @Volatile var isListeningNow: Boolean = false; private set
+    @Volatile private var rawMicRms: Float = 0f
 
     private val synthExec = Executors.newSingleThreadExecutor()
+    private val synthBusy = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
@@ -69,6 +74,10 @@ class VoiceAudioEngine(
         talkAmplitude = if (isSpeaking) {
             (0.45f + 0.45f * sin(tSec * 19.0).toFloat() * sin(tSec * 7.3).toFloat()).coerceIn(0f, 1f)
         } else 0f
+
+        val targetMic = if (isListeningNow) rawMicRms else 0f
+        listenAmplitude += (targetMic - listenAmplitude) * 0.25f
+        if (listenAmplitude < 0.005f && !isListeningNow) listenAmplitude = 0f
     }
 
     fun speak(text: String) {
@@ -80,25 +89,30 @@ class VoiceAudioEngine(
     }
 
     /**
-     * Tinyfolk-style upward phase-modulated chirp (zero audio files).
+     * Tinyfolk-style upward phase-modulated chirp (zero audio files, non-stacking).
      */
     fun playChirp(pitchScale: Float = 1.0f) {
+        if (!synthBusy.compareAndSet(false, true)) return
         synthExec.execute {
-            val sr = 24000
-            val durSec = 0.18f
-            val n = (sr * durSec).toInt()
-            val pcm = ShortArray(n)
-            var p0 = 0.0
-            val baseFreq = 520.0 * pitchScale
-            for (i in 0 until n) {
-                val t = i.toDouble() / sr
-                val glide = 1.0 + 0.6 * (t / 0.08).coerceAtMost(1.0)
-                p0 += (baseFreq * glide) / sr
-                val env = (t * 500.0).coerceAtMost(1.0) * exp(-t / 0.06)
-                val sample = sin(2.0 * PI * p0 + 0.6 * sin(4.0 * PI * p0)) * env * 0.35
-                pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            try {
+                val sr = 24000
+                val durSec = 0.18f
+                val n = (sr * durSec).toInt()
+                val pcm = ShortArray(n)
+                var p0 = 0.0
+                val baseFreq = 520.0 * pitchScale
+                for (i in 0 until n) {
+                    val t = i.toDouble() / sr
+                    val glide = 1.0 + 0.6 * (t / 0.08).coerceAtMost(1.0)
+                    p0 += (baseFreq * glide) / sr
+                    val env = (t * 500.0).coerceAtMost(1.0) * exp(-t / 0.06)
+                    val sample = sin(2.0 * PI * p0 + 0.6 * sin(4.0 * PI * p0)) * env * 0.35
+                    pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                playPcm(pcm, sr)
+            } finally {
+                synthBusy.set(false)
             }
-            playPcm(pcm, sr)
         }
     }
 
@@ -106,17 +120,22 @@ class VoiceAudioEngine(
      * Subtle lantern glass-knock transient.
      */
     fun playKnock(strength: Float = 0.7f) {
+        if (!synthBusy.compareAndSet(false, true)) return
         synthExec.execute {
-            val sr = 24000
-            val n = (sr * 0.06f).toInt()
-            val pcm = ShortArray(n)
-            for (i in 0 until n) {
-                val t = i.toDouble() / sr
-                val env = exp(-t / 0.015) * strength
-                val s = sin(2.0 * PI * 240.0 * t) * env * 0.45
-                pcm[i] = (s * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            try {
+                val sr = 24000
+                val n = (sr * 0.06f).toInt()
+                val pcm = ShortArray(n)
+                for (i in 0 until n) {
+                    val t = i.toDouble() / sr
+                    val env = exp(-t / 0.015) * strength
+                    val s = sin(2.0 * PI * 240.0 * t) * env * 0.45
+                    pcm[i] = (s * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                playPcm(pcm, sr)
+            } finally {
+                synthBusy.set(false)
             }
-            playPcm(pcm, sr)
         }
     }
 
@@ -152,13 +171,28 @@ class VoiceAudioEngine(
             recognizer?.destroy()
             recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
-                    override fun onReadyForSpeech(params: Bundle?) = onListeningChanged(true)
+                    override fun onReadyForSpeech(params: Bundle?) {
+                        isListeningNow = true
+                        onListeningChanged(true)
+                    }
                     override fun onBeginningOfSpeech() = Unit
-                    override fun onRmsChanged(rmsdB: Float) = Unit
+                    override fun onRmsChanged(rmsdB: Float) {
+                        rawMicRms = ((rmsdB + 2f) / 10f).coerceIn(0f, 1f)
+                    }
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
-                    override fun onEndOfSpeech() = onListeningChanged(false)
-                    override fun onError(error: Int) = onListeningChanged(false)
+                    override fun onEndOfSpeech() {
+                        isListeningNow = false
+                        rawMicRms = 0f
+                        onListeningChanged(false)
+                    }
+                    override fun onError(error: Int) {
+                        isListeningNow = false
+                        rawMicRms = 0f
+                        onListeningChanged(false)
+                    }
                     override fun onResults(results: Bundle?) {
+                        isListeningNow = false
+                        rawMicRms = 0f
                         onListeningChanged(false)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                         if (!text.isNullOrBlank()) onTranscript(text)
