@@ -139,7 +139,7 @@ class HoloRenderer(
     init {
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
-            clearColor = floatArrayOf(0.02f, 0.025f, 0.045f, 1.0f)
+            clearColor = doubleArrayOf(0.02, 0.025, 0.045, 1.0)
         }
         scene.skybox = skybox
         scene.indirectLight = indirectLight
