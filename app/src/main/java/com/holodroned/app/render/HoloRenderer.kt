@@ -331,7 +331,7 @@ class HoloRenderer(
             Matrix.scaleM(lanternMat, 0, 0.012f, 0.018f, 0.012f)
             tm.setTransform(tm.getInstance(l.entity), lanternMat)
             if (l.age > 25f) {
-                scene.removeEntity(l.entity)
+                scene.removeEntities(intArrayOf(l.entity))
                 engine.destroyEntity(l.entity)
                 EntityManager.get().destroy(l.entity)
                 iter.remove()
