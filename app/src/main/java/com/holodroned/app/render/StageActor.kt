@@ -104,8 +104,8 @@ class ProceduralPuppetActor(
             }
             attachBox(bodyEntity, bodyMat, 0f, 0.33f, 0f, 0.32f, 0.32f, 0.24f)
             attachBox(headEntity, bodyMat, 0f, 0.20f, 0f, 0.36f, 0.32f, 0.32f)
-            attachBox(eyeLeftEntity, accentMat, -0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f)
-            attachBox(eyeRightEntity, accentMat, 0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f)
+            attachBox(eyeLeftEntity, accentMat, -0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f, castShadows = false)
+            attachBox(eyeRightEntity, accentMat, 0.08f, 0.22f, 0.165f, 0.06f, 0.07f, 0.03f, castShadows = false)
             attachBox(armPlusEntity, bodyMat, 0.06f, -0.10f, 0f, 0.09f, 0.24f, 0.09f)
             attachBox(armMinusEntity, bodyMat, -0.06f, -0.10f, 0f, 0.09f, 0.24f, 0.09f)
             attachBox(legPlusEntity, bodyMat, 0f, -0.08f, 0f, 0.10f, 0.17f, 0.11f)
@@ -120,8 +120,8 @@ class ProceduralPuppetActor(
         return e
     }
 
-    private fun attachBox(parent: Int, matInst: com.google.android.filament.MaterialInstance, tx: Float, ty: Float, tz: Float, sx: Float, sy: Float, sz: Float) {
-        val e = meshFactory.createBoxEntity(matInst)
+    private fun attachBox(parent: Int, matInst: com.google.android.filament.MaterialInstance, tx: Float, ty: Float, tz: Float, sx: Float, sy: Float, sz: Float, castShadows: Boolean = true) {
+        val e = meshFactory.createBoxEntity(matInst, castShadows = castShadows)
         ownedEntities += e
         tm.setParent(tm.getInstance(e), tm.getInstance(parent))
         Matrix.setIdentityM(mat, 0)
