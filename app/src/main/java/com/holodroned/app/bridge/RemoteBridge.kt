@@ -7,6 +7,7 @@ import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.fold.HingeController
 import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,15 +20,26 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 
 class RemoteBridge(
     private val renderer: HoloRenderer,
     private val hingeController: HingeController,
     private val voiceAudio: VoiceAudioEngine
 ) {
-    private val client = OkHttpClient()
+    private val client = OkHttpClient.Builder()
+        .pingInterval(20, TimeUnit.SECONDS)
+        .build()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
+    private var targetUrl: String? = null
+    private var shouldReconnect: Boolean = false
+    private var backoffMs: Long = 2000L
+
+    private val reconnectRunnable = Runnable {
+        val url = targetUrl
+        if (shouldReconnect && !url.isNullOrBlank()) openSocket(url)
+    }
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -36,22 +48,49 @@ class RemoteBridge(
     val lastReply: StateFlow<String> = _lastReply.asStateFlow()
 
     fun connect(wsUrl: String) {
-        disconnect()
-        val req = Request.Builder().url(wsUrl).build()
+        val clean = wsUrl.trim()
+        if (clean.isEmpty()) return
+        mainHandler.removeCallbacks(reconnectRunnable)
+        socket?.close(1000, "Reconnecting")
+        socket = null
+        targetUrl = clean
+        shouldReconnect = true
+        backoffMs = 2000L
+        openSocket(clean)
+    }
+
+    private fun openSocket(wsUrl: String) {
+        val req = runCatching { Request.Builder().url(wsUrl).build() }.getOrNull() ?: return
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                backoffMs = 2000L
                 _connected.value = true
                 sendState(webSocket)
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 mainHandler.post { handleCommand(webSocket, text) }
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { _connected.value = false }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { _connected.value = false }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                _connected.value = false
+                if (shouldReconnect && code != 1000) scheduleReconnect()
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                _connected.value = false
+                if (shouldReconnect) scheduleReconnect()
+            }
         })
     }
 
+    private fun scheduleReconnect() {
+        mainHandler.removeCallbacks(reconnectRunnable)
+        val delay = backoffMs
+        backoffMs = (backoffMs * 2L).coerceAtMost(16_000L)
+        mainHandler.postDelayed(reconnectRunnable, delay)
+    }
+
     fun disconnect() {
+        shouldReconnect = false
+        mainHandler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "User disconnected")
         socket = null
         _connected.value = false
@@ -104,6 +143,11 @@ class RemoteBridge(
                 renderer.selectCastMember(m)
                 sendAck(ws, reqId, "ok")
             }
+            "set_quality" -> {
+                val q = runCatching { GraphicsQuality.valueOf(json.optString("quality", "BALANCED").uppercase()) }.getOrDefault(GraphicsQuality.BALANCED)
+                renderer.setGraphicsQuality(q)
+                sendAck(ws, reqId, "ok")
+            }
             "spawn_lantern" -> {
                 renderer.spawnLantern()
                 sendAck(ws, reqId, "ok")
@@ -141,6 +185,8 @@ class RemoteBridge(
             put("actor_kind", renderer.activeActor.kind)
             put("animations", JSONArray(renderer.activeActor.animationNames()))
             put("stage_mode", renderer.stageMode.name.lowercase())
+            put("graphics_quality", renderer.graphicsQuality.name.lowercase())
+            put("fps", renderer.currentFps)
             put("voice_source", voiceAudio.voiceSource.name.lowercase())
             put("ai_backend", voiceAudio.aiBackend.name.lowercase())
             put("hinge_angle", hinge.angleDegrees.toDouble())
