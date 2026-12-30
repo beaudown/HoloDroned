@@ -162,7 +162,7 @@ class ProceduralPuppetActor(
 
     override fun destroy(engine: Engine, scene: Scene) {
         ownedEntities.reversed().forEach {
-            scene.removeEntity(it)
+            scene.removeEntities(intArrayOf(it))
             engine.destroyEntity(it)
             em.destroy(it)
         }
