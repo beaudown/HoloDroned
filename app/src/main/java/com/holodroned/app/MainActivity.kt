@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -24,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -35,6 +37,7 @@ import com.holodroned.app.audio.VoiceSource
 import com.holodroned.app.bridge.RemoteBridge
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
+import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeController
@@ -47,16 +50,21 @@ import com.holodroned.app.render.VoicePhase
 import com.holodroned.app.tracking.EyeTracker
 import com.holodroned.app.tracking.MotionFallback
 import com.holodroned.app.ui.HoloHud
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.nio.ByteBuffer
+import kotlin.math.hypot
 
 private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
 private val KEY_CAST = stringPreferencesKey("cast")
 private val KEY_MODE = stringPreferencesKey("mode")
 private val KEY_QUALITY = stringPreferencesKey("quality")
 private val KEY_WS_URL = stringPreferencesKey("ws_url")
+private val KEY_HANDS_FREE = booleanPreferencesKey("hands_free")
+private val KEY_FLEX_DASH = booleanPreferencesKey("flex_dashboard")
 private const val DEFAULT_WS_URL = "ws://100.80.216.88:8765"
+private const val DEFAULT_FOCUS_SEC = 25 * 60
 
 class MainActivity : ComponentActivity() {
 
@@ -78,12 +86,15 @@ class MainActivity : ComponentActivity() {
     private var nightLightEnabled by mutableStateOf(false)
     private var lowerLockout by mutableStateOf(false)
     private var focusRunning by mutableStateOf(false)
+    private var focusSecondsLeft by mutableIntStateOf(DEFAULT_FOCUS_SEC)
+    private var flexDashboardEnabled by mutableStateOf(true)
+    private var handsFreeEnabled by mutableStateOf(false)
     private var danceStyle by mutableStateOf(DanceStyle.NONE)
     private var speedKmh by mutableFloatStateOf(40f)
     private var direction by mutableStateOf(TravelDirection.RIGHT)
     private var weather by mutableFloatStateOf(0f)
     private var headlights by mutableStateOf(false)
-    private var voiceSource by mutableStateOf(VoiceSource.OFFLINE_CHIRPS)
+    private var voiceSource by mutableStateOf(VoiceSource.MACBOOK_MCP_AI)
     private var aiBackend by mutableStateOf(AiBackend.LOCAL_LLM)
     private var voicePhase by mutableStateOf(VoicePhase.IDLE)
     private var voiceLevel by mutableFloatStateOf(0f)
@@ -91,6 +102,8 @@ class MainActivity : ComponentActivity() {
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
 
+    private var downTouchX = 0f
+    private var downTouchY = 0f
     private var lastTouchX = 0f
     private var lastTouchY = 0f
 
@@ -142,7 +155,9 @@ class MainActivity : ComponentActivity() {
             onPartialTranscript = { partial ->
                 runOnUiThread { partialTranscript = partial }
             }
-        )
+        ).apply {
+            voiceSource = VoiceSource.MACBOOK_MCP_AI
+        }
 
         renderer = HoloRenderer(
             context = this,
@@ -166,6 +181,8 @@ class MainActivity : ComponentActivity() {
             val restoredMode = prefs?.get(KEY_MODE)?.let { runCatching { StageMode.valueOf(it) }.getOrNull() }
             val restoredQuality = prefs?.get(KEY_QUALITY)?.let { runCatching { GraphicsQuality.valueOf(it) }.getOrNull() }
             val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
+            val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: false
+            val restoredFlex = prefs?.get(KEY_FLEX_DASH) ?: true
 
             if (restoredCast != null && restoredCast != activeCast) {
                 activeCast = restoredCast
@@ -183,6 +200,9 @@ class MainActivity : ComponentActivity() {
                 graphicsQuality = restoredQuality
                 renderer.setGraphicsQuality(restoredQuality)
             }
+            handsFreeEnabled = restoredHandsFree
+            voiceAudio.handsFreeEnabled = restoredHandsFree
+            flexDashboardEnabled = restoredFlex
             savedWsUrl = restoredUrl
             remoteBridge.connect(restoredUrl)
         }
@@ -192,7 +212,10 @@ class MainActivity : ComponentActivity() {
                 return@setOnTouchListener true
             }
             when (ev.action) {
-                MotionEvent.ACTION_DOWN -> { lastTouchX = ev.x; lastTouchY = ev.y }
+                MotionEvent.ACTION_DOWN -> {
+                    downTouchX = ev.x; downTouchY = ev.y
+                    lastTouchX = ev.x; lastTouchY = ev.y
+                }
                 MotionEvent.ACTION_MOVE -> {
                     if (trackingSource == TrackingSource.DRAG) {
                         renderer.dragYaw += (ev.x - lastTouchX) * 0.006f
@@ -201,7 +224,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (trackingSource != TrackingSource.DRAG) renderer.onStageTapped()
+                    if (trackingSource != TrackingSource.DRAG) {
+                        val dx = ev.x - downTouchX
+                        val dy = ev.y - downTouchY
+                        if (hypot(dx.toDouble(), dy.toDouble()) > 90.0) {
+                            // Flick/swipe tosses a glowing 3D Holo-Orb across the stage!
+                            renderer.tossHoloOrb(dx * 0.00045f, dy * 0.00035f)
+                        } else {
+                            renderer.onStageTapped()
+                        }
+                    }
                     v.performClick()
                 }
             }
@@ -216,6 +248,23 @@ class MainActivity : ComponentActivity() {
             val hinge by hingeController.state.collectAsState()
             val mcpConnected by remoteBridge.connected.collectAsState()
             val lastReply by remoteBridge.lastReply.collectAsState()
+            val macTelemetry by remoteBridge.macTelemetry.collectAsState()
+            val actionFeedback by remoteBridge.actionFeedback.collectAsState()
+
+            // Live 1-second Pomodoro Focus Countdown
+            LaunchedEffect(focusRunning) {
+                while (focusRunning && focusSecondsLeft > 0) {
+                    delay(1000L)
+                    focusSecondsLeft--
+                }
+                if (focusRunning && focusSecondsLeft <= 0) {
+                    focusRunning = false
+                    renderer.focusTimerRunning = false
+                    renderer.brain.trigger(Act.CHEER, System.nanoTime() / 1e9)
+                    renderer.brain.setEmotion(Emotion.EXCITED, System.nanoTime() / 1e9, 6.0)
+                    voiceAudio.speak("Focus session complete! Great work.")
+                }
+            }
 
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -232,6 +281,9 @@ class MainActivity : ComponentActivity() {
                         nightLightEnabled = nightLightEnabled,
                         lowerLockout = lowerLockout,
                         focusRunning = focusRunning,
+                        focusSecondsLeft = focusSecondsLeft,
+                        flexDashboardEnabled = flexDashboardEnabled,
+                        handsFreeEnabled = handsFreeEnabled,
                         danceStyle = danceStyle,
                         speedKmh = speedKmh,
                         direction = direction,
@@ -244,6 +296,8 @@ class MainActivity : ComponentActivity() {
                         partialTranscript = partialTranscript,
                         mcpConnected = mcpConnected,
                         lastReply = lastReply,
+                        macTelemetry = macTelemetry,
+                        actionFeedback = actionFeedback,
                         trackingPreset = trackingPreset,
                         trackingSource = trackingSource,
                         onSelectMode = {
@@ -265,15 +319,37 @@ class MainActivity : ComponentActivity() {
                         onToggleLowerLockout = { lowerLockout = it; renderer.lowerTouchLockout = it },
                         onToggleFocus = {
                             focusRunning = it; renderer.focusTimerRunning = it
-                            if (it) renderer.brain.trigger(Act.NAP, System.nanoTime() / 1e9)
-                            else renderer.brain.trigger(Act.CHEER, System.nanoTime() / 1e9)
+                            if (it) {
+                                if (focusSecondsLeft <= 0) focusSecondsLeft = DEFAULT_FOCUS_SEC
+                                renderer.brain.trigger(Act.NAP, System.nanoTime() / 1e9)
+                            } else {
+                                renderer.brain.trigger(Act.CHEER, System.nanoTime() / 1e9)
+                            }
+                        },
+                        onResetFocus = {
+                            focusRunning = false
+                            renderer.focusTimerRunning = false
+                            focusSecondsLeft = DEFAULT_FOCUS_SEC
+                            renderer.brain.clearAct()
+                        },
+                        onToggleFlexDashboard = {
+                            flexDashboardEnabled = it
+                            saveBoolPref(KEY_FLEX_DASH, it)
+                        },
+                        onToggleHandsFree = {
+                            handsFreeEnabled = it
+                            voiceAudio.handsFreeEnabled = it
+                            saveBoolPref(KEY_HANDS_FREE, it)
                         },
                         onSelectDance = { danceStyle = it; renderer.danceStyle = it },
+                        onSelectEmotion = { renderer.brain.setEmotion(it, System.nanoTime() / 1e9, 7.0) },
                         onSpawnLantern = { renderer.spawnLantern() },
+                        onTossOrb = { renderer.tossHoloOrb(0.055f, 0.045f) },
                         onWave = {
                             renderer.brain.trigger(Act.WAVE, System.nanoTime() / 1e9)
                             voiceAudio.playChirp(activeCast.voicePitch)
                         },
+                        onMacQuickAction = { name, arg -> remoteBridge.sendMacAction(name, arg) },
                         onSpeedChange = { speedKmh = it; renderer.realObjectSpeedKmh = it },
                         onDirectionChange = { direction = it; renderer.travelDirection = it },
                         onWeatherChange = { weather = it; renderer.weatherIntensity = it },
@@ -300,6 +376,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun savePref(key: androidx.datastore.preferences.core.Preferences.Key<String>, value: String) {
+        lifecycleScope.launch {
+            runCatching { holoPrefs.edit { it[key] = value } }
+        }
+    }
+
+    private fun saveBoolPref(key: androidx.datastore.preferences.core.Preferences.Key<Boolean>, value: Boolean) {
         lifecycleScope.launch {
             runCatching { holoPrefs.edit { it[key] = value } }
         }
