@@ -45,7 +45,7 @@ interface StageActor {
 
 /**
  * High-detail procedural holographic figurine built from beveled boxes, smooth spheres,
- * glossy visor faceplate, HDR-bloom glowing core/eyes/mouth, and custom character accessories.
+ * glossy visor faceplate, articulated glowing eyebrows/eyes/mouth, and custom accessories.
  */
 class ProceduralPuppetActor(
     private val engine: Engine,
@@ -73,6 +73,8 @@ class ProceduralPuppetActor(
     private val legMinusEntity: Int = createNode()
     private val eyeLeftEntity: Int = createNode()
     private val eyeRightEntity: Int = createNode()
+    private val browLeftEntity: Int = createNode()
+    private val browRightEntity: Int = createNode()
     private val mouthEntity: Int = createNode()
 
     private var glowMatInstance: MaterialInstance? = null
@@ -93,6 +95,8 @@ class ProceduralPuppetActor(
         tm.setParent(tm.getInstance(legMinusEntity), moverI)
         tm.setParent(tm.getInstance(eyeLeftEntity), headI)
         tm.setParent(tm.getInstance(eyeRightEntity), headI)
+        tm.setParent(tm.getInstance(browLeftEntity), headI)
+        tm.setParent(tm.getInstance(browRightEntity), headI)
         tm.setParent(tm.getInstance(mouthEntity), headI)
 
         if (clayMaterial != null) {
@@ -131,10 +135,12 @@ class ProceduralPuppetActor(
             attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, 0.21f, 0f, 0.38f, 0.33f, 0.33f)
             attachMesh(headEntity, visorMat, MeshKind.ROUNDED_BOX, 0f, 0.215f, 0.135f, 0.30f, 0.19f, 0.085f, castShadows = false)
 
-            // Expressive glowing spherical eyes + audio-reactive mouth equalizer bar
-            attachMesh(eyeLeftEntity, glowMat, MeshKind.SPHERE, -0.075f, 0.235f, 0.182f, 0.062f, 0.074f, 0.026f, castShadows = false)
-            attachMesh(eyeRightEntity, glowMat, MeshKind.SPHERE, 0.075f, 0.235f, 0.182f, 0.062f, 0.074f, 0.026f, castShadows = false)
-            attachMesh(mouthEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0.155f, 0.180f, 0.075f, 0.022f, 0.020f, castShadows = false)
+            // Expressive glowing spherical eyes + articulated holographic eyebrows + mouth bar
+            attachMesh(eyeLeftEntity, glowMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.062f, 0.074f, 0.026f, castShadows = false)
+            attachMesh(eyeRightEntity, glowMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.062f, 0.074f, 0.026f, castShadows = false)
+            attachMesh(browLeftEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
+            attachMesh(browRightEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
+            attachMesh(mouthEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.075f, 0.022f, 0.020f, castShadows = false)
 
             // Articulated spherical shoulder joints + beveled arms + rounded hands
             attachMesh(armPlusEntity, trimMat, MeshKind.SPHERE, 0.01f, 0.01f, 0f, 0.095f, 0.095f, 0.095f)
@@ -283,13 +289,18 @@ class ProceduralPuppetActor(
         setTrs(legMinusEntity, -0.085f, 0.17f, 0f, -pose.legMinus, 0f, 0f, 1f, 1f, 1f)
 
         val eyeSy = max(0.08f, pose.eyesOpen)
-        setTrs(eyeLeftEntity, 0f, 0f, 0f, 0f, 0f, 0f, 1f, eyeSy, 1f)
-        setTrs(eyeRightEntity, 0f, 0f, 0f, 0f, 0f, 0f, 1f, eyeSy, 1f)
+        setTrs(eyeLeftEntity, -0.075f, 0.232f, 0.182f, 0f, 0f, 0f, 1f, eyeSy, 1f)
+        setTrs(eyeRightEntity, 0.075f, 0.232f, 0.182f, 0f, 0f, 0f, 1f, eyeSy, 1f)
 
-        // Audio-reactive glowing mouth bar
-        val mouthSx = 0.85f + pose.talkOpen * 0.55f
-        val mouthSy = 0.55f + pose.talkOpen * 1.9f
-        setTrs(mouthEntity, 0f, 0f, 0f, 0f, 0f, 0f, mouthSx, mouthSy, 1f)
+        // Articulated expressive eyebrows driven by emotion/act
+        val browY = 0.285f + pose.browLift
+        setTrs(browLeftEntity, -0.075f, browY, 0.184f, 0f, 0f, pose.browTilt, 1f, 1f, 1f)
+        setTrs(browRightEntity, 0.075f, browY, 0.184f, 0f, 0f, -pose.browTilt, 1f, 1f, 1f)
+
+        // Audio-reactive + smile-reactive glowing mouth bar
+        val mouthSx = 0.85f + pose.smile * 0.45f + pose.talkOpen * 0.45f
+        val mouthSy = 0.55f + pose.smile * 0.30f + pose.talkOpen * 1.95f
+        setTrs(mouthEntity, 0f, 0.155f + pose.smile * 0.008f, 0.180f, 0f, 0f, 0f, mouthSx, mouthSy, 1f)
     }
 
     private fun setTrs(e: Int, tx: Float, ty: Float, tz: Float, rx: Float, ry: Float, rz: Float, sx: Float, sy: Float, sz: Float) {
