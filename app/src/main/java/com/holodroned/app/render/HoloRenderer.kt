@@ -27,6 +27,7 @@ import com.google.android.filament.gltfio.AssetLoader
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import com.holodroned.app.audio.VoiceAudioEngine
+import android.os.Build
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.Brain
 import com.holodroned.app.core.DanceStyle
@@ -34,6 +35,7 @@ import com.holodroned.app.core.DisplayLayout
 import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.EyeBlender
 import com.holodroned.app.core.LookTarget
+import com.holodroned.app.core.MotionStyle
 import com.holodroned.app.core.OffAxis
 import com.holodroned.app.core.Presentation
 import com.holodroned.app.core.TrackingSource
@@ -41,6 +43,7 @@ import com.holodroned.app.core.Vec2
 import com.holodroned.app.core.Vec3
 import com.holodroned.app.core.ViewerTracker
 import com.holodroned.app.fold.HingeState
+import org.json.JSONObject
 import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.abs
@@ -65,6 +68,7 @@ enum class GraphicsQuality(val label: String) {
 
 enum class StageTheme(val label: String) {
     CYBER_DOCK("Cyber Dock"),
+    PURE_BLACK("Pure Black"),
     ZEN_GARDEN("Zen Garden"),
     COZY_LAMP("Cozy Lamp"),
     STARFIELD("Starfield")
@@ -170,7 +174,10 @@ class HoloRenderer(
 
     @Volatile var stageMode: StageMode = StageMode.COMPANION
     @Volatile var stageTheme: StageTheme = StageTheme.CYBER_DOCK; private set
+    @Volatile var bodyStyle: BodyStyle = BodyStyle.CHIBI; private set
+    @Volatile var motionStyle: MotionStyle = MotionStyle.NATURAL; private set
     @Volatile var graphicsQuality: GraphicsQuality = GraphicsQuality.BALANCED; private set
+    @Volatile var batterySaverEnabled: Boolean = false; private set
     @Volatile var currentFps: Int = 60; private set
     @Volatile var trackingSource: TrackingSource = TrackingSource.CAMERA
     @Volatile var danceStyle: DanceStyle = DanceStyle.NONE
@@ -192,13 +199,21 @@ class HoloRenderer(
     private var appliedQuality: GraphicsQuality = GraphicsQuality.BALANCED
     private var isThermallyThrottled: Boolean = false
     private var lastThermalCheckSec: Float = -10f
+    private var lastRenderNanos: Long = 0L
     private var fpsFrameCount: Int = 0
     private var fpsAccumSec: Float = 0f
     private var lastTelemetrySec: Float = -1f
     private var lastVoicePhase: VoicePhase = VoicePhase.IDLE
     private var causticFlash: Float = 0f
+    private var lastSurfaceW: Int = 0
+    private var lastSurfaceH: Int = 0
+    private var lastSplitPx: Int = 0
+    private var lastEye: Vec3 = Vec3(0f, 0.22f, 0.46f)
+    private var deckEntity: Int = 0
+    private var outerPedestalEntity: Int = 0
+    private var innerPedestalEntity: Int = 0
 
-    var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM)
+    var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM, bodyStyle = BodyStyle.CHIBI)
         private set
     private var partnerActor: ProceduralPuppetActor? = null
     private var activeAccentRgb: FloatArray = CastMember.PIM.accentRgb.copyOf()
@@ -240,6 +255,7 @@ class HoloRenderer(
     private val headlightSpotEntity = EntityManager.get().create()
 
     private val skybox: Skybox = Skybox.Builder().color(0.015f, 0.02f, 0.042f, 1.0f).build(engine)
+    private val pureBlackSkybox: Skybox = Skybox.Builder().color(0.0f, 0.0f, 0.0f, 1.0f).build(engine)
     private val indirectLight: IndirectLight = IndirectLight.Builder()
         .irradiance(3, floatArrayOf(
             0.70f, 0.74f, 0.84f,
@@ -286,43 +302,111 @@ class HoloRenderer(
         qualityDirty = true
     }
 
+    fun setBatterySaver(enabled: Boolean) {
+        batterySaverEnabled = enabled
+        qualityDirty = true
+    }
+
+    fun setMotionStyle(style: MotionStyle) {
+        motionStyle = style
+        brain.motionStyle = style
+        partnerBrain.motionStyle = style
+    }
+
+    fun setBodyStyle(style: BodyStyle) {
+        if (bodyStyle == style) return
+        bodyStyle = style
+        val current = activeActor
+        if (current is ProceduralPuppetActor) {
+            val member = current.member
+            current.destroy(engine, scene)
+            activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = style)
+        }
+        if (duetEnabled) {
+            partnerActor?.destroy(engine, scene)
+            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f, bodyStyle = style)
+        }
+    }
+
     fun setStageTheme(theme: StageTheme) {
         stageTheme = theme
+        val isPureBlack = theme == StageTheme.PURE_BLACK
+        scene.skybox = if (isPureBlack) pureBlackSkybox else skybox
         val lm = engine.lightManager
         val keyI = lm.getInstance(keyLightEntity)
         val rimI = lm.getInstance(rimLightEntity)
         val fillI = lm.getInstance(fillLightEntity)
         when (theme) {
+            StageTheme.PURE_BLACK -> {
+                renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.0, 0.0, 0.0, 1.0) }
+                if (keyI != 0) lm.setColor(keyI, 1.0f, 0.98f, 0.95f)
+                if (rimI != 0) { lm.setColor(rimI, 0.42f, 0.85f, 1.0f); lm.setIntensity(rimI, 64_000f) }
+                if (fillI != 0) lm.setColor(fillI, 0.65f, 0.55f, 1.0f)
+            }
             StageTheme.CYBER_DOCK -> {
                 renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.015, 0.020, 0.042, 1.0) }
                 if (keyI != 0) lm.setColor(keyI, 1.0f, 0.96f, 0.90f)
-                if (rimI != 0) lm.setColor(rimI, 0.35f, 0.78f, 1.0f)
+                if (rimI != 0) { lm.setColor(rimI, 0.35f, 0.78f, 1.0f); lm.setIntensity(rimI, 48_000f) }
                 if (fillI != 0) lm.setColor(fillI, 0.72f, 0.45f, 1.0f)
                 ringOuterMat?.setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f)
             }
             StageTheme.ZEN_GARDEN -> {
                 renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.012, 0.032, 0.024, 1.0) }
                 if (keyI != 0) lm.setColor(keyI, 0.95f, 1.0f, 0.88f)
-                if (rimI != 0) lm.setColor(rimI, 0.30f, 0.95f, 0.62f)
+                if (rimI != 0) { lm.setColor(rimI, 0.30f, 0.95f, 0.62f); lm.setIntensity(rimI, 48_000f) }
                 if (fillI != 0) lm.setColor(fillI, 0.55f, 0.85f, 0.45f)
                 ringOuterMat?.setParameter("emissiveColor", 0.22f, 0.88f, 0.55f, 1.7f)
             }
             StageTheme.COZY_LAMP -> {
                 renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.035, 0.022, 0.014, 1.0) }
                 if (keyI != 0) lm.setColor(keyI, 1.0f, 0.84f, 0.62f)
-                if (rimI != 0) lm.setColor(rimI, 1.0f, 0.62f, 0.28f)
+                if (rimI != 0) { lm.setColor(rimI, 1.0f, 0.62f, 0.28f); lm.setIntensity(rimI, 48_000f) }
                 if (fillI != 0) lm.setColor(fillI, 0.95f, 0.52f, 0.30f)
                 ringOuterMat?.setParameter("emissiveColor", 1.0f, 0.68f, 0.28f, 1.8f)
             }
             StageTheme.STARFIELD -> {
                 renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.008, 0.008, 0.022, 1.0) }
                 if (keyI != 0) lm.setColor(keyI, 0.88f, 0.90f, 1.0f)
-                if (rimI != 0) lm.setColor(rimI, 0.68f, 0.45f, 1.0f)
+                if (rimI != 0) { lm.setColor(rimI, 0.68f, 0.45f, 1.0f); lm.setIntensity(rimI, 48_000f) }
                 if (fillI != 0) lm.setColor(fillI, 0.45f, 0.72f, 1.0f)
                 ringOuterMat?.setParameter("emissiveColor", 0.70f, 0.46f, 1.0f, 2.0f)
             }
         }
-        causticFlash = 0.7f
+        updateStagePedestalVisibility(!isPureBlack)
+        qualityDirty = true
+        causticFlash = if (isPureBlack) 0f else 0.7f
+    }
+
+    private fun updateStagePedestalVisibility(visible: Boolean) {
+        val tm = engine.transformManager
+        if (!visible) {
+            if (deckEntity != 0) hideEntity(deckEntity)
+            if (outerPedestalEntity != 0) hideEntity(outerPedestalEntity)
+            if (innerPedestalEntity != 0) hideEntity(innerPedestalEntity)
+            if (ringInnerEntity != 0) hideEntity(ringInnerEntity)
+            if (ringOuterEntity != 0) hideEntity(ringOuterEntity)
+            if (causticRingEntity != 0) hideEntity(causticRingEntity)
+            ambientMotes.forEach { hideEntity(it.entity) }
+        } else {
+            if (deckEntity != 0) {
+                Matrix.setIdentityM(tempMat, 0)
+                Matrix.translateM(tempMat, 0, 0f, -0.0045f, 0.052f)
+                Matrix.scaleM(tempMat, 0, 0.24f, 0.004f, 0.18f)
+                tm.setTransform(tm.getInstance(deckEntity), tempMat)
+            }
+            if (outerPedestalEntity != 0) {
+                Matrix.setIdentityM(tempMat, 0)
+                Matrix.translateM(tempMat, 0, 0f, -0.0018f, 0.034f)
+                Matrix.scaleM(tempMat, 0, 0.112f, 0.0022f, 0.112f)
+                tm.setTransform(tm.getInstance(outerPedestalEntity), tempMat)
+            }
+            if (innerPedestalEntity != 0) {
+                Matrix.setIdentityM(tempMat, 0)
+                Matrix.translateM(tempMat, 0, 0f, -0.0005f, 0.034f)
+                Matrix.scaleM(tempMat, 0, 0.076f, 0.0012f, 0.076f)
+                tm.setTransform(tm.getInstance(innerPedestalEntity), tempMat)
+            }
+        }
     }
 
     fun activeAnimationNames(): List<String> = activeActor.animationNames()
@@ -368,48 +452,50 @@ class HoloRenderer(
     }
 
     private fun applyQualityToView(view: View, quality: GraphicsQuality) {
-        view.isShadowingEnabled = quality != GraphicsQuality.ECO
+        val isPureBlack = stageTheme == StageTheme.PURE_BLACK
+        val ecoMode = quality == GraphicsQuality.ECO || batterySaverEnabled
+        view.isShadowingEnabled = !ecoMode && !isPureBlack
         view.multiSampleAntiAliasingOptions = View.MultiSampleAntiAliasingOptions().apply {
-            enabled = quality != GraphicsQuality.ECO
-            sampleCount = when (quality) {
-                GraphicsQuality.ECO -> 1
-                GraphicsQuality.BALANCED -> 2
-                GraphicsQuality.ULTRA -> 4
+            enabled = !ecoMode
+            sampleCount = when {
+                ecoMode -> 1
+                quality == GraphicsQuality.BALANCED -> 2
+                else -> 4
             }
         }
         view.dynamicResolutionOptions = View.DynamicResolutionOptions().apply {
             enabled = true
             homogeneousScaling = true
-            minScale = when (quality) {
-                GraphicsQuality.ECO -> 0.60f
-                GraphicsQuality.BALANCED -> 0.75f
-                GraphicsQuality.ULTRA -> 0.88f
+            minScale = when {
+                ecoMode -> 0.60f
+                quality == GraphicsQuality.BALANCED -> 0.75f
+                else -> 0.88f
             }
             maxScale = 1.0f
-            this.quality = when (quality) {
-                GraphicsQuality.ECO -> View.QualityLevel.LOW
-                GraphicsQuality.BALANCED -> View.QualityLevel.MEDIUM
-                GraphicsQuality.ULTRA -> View.QualityLevel.HIGH
+            this.quality = when {
+                ecoMode -> View.QualityLevel.LOW
+                quality == GraphicsQuality.BALANCED -> View.QualityLevel.MEDIUM
+                else -> View.QualityLevel.HIGH
             }
         }
         view.bloomOptions = View.BloomOptions().apply {
-            enabled = true
-            strength = when (quality) {
-                GraphicsQuality.ECO -> 0.16f
-                GraphicsQuality.BALANCED -> 0.22f
-                GraphicsQuality.ULTRA -> 0.28f
+            enabled = !(isPureBlack && batterySaverEnabled)
+            strength = when {
+                ecoMode -> 0.14f
+                quality == GraphicsQuality.BALANCED -> 0.22f
+                else -> 0.28f
             }
-            resolution = when (quality) {
-                GraphicsQuality.ECO -> 240
-                GraphicsQuality.BALANCED -> 300
-                GraphicsQuality.ULTRA -> 360
+            resolution = when {
+                ecoMode -> 220
+                quality == GraphicsQuality.BALANCED -> 300
+                else -> 360
             }
-            levels = if (quality == GraphicsQuality.ECO) 4 else 6
+            levels = if (ecoMode) 4 else 6
             threshold = true
             highlight = 1.0f
         }
         view.ambientOcclusionOptions = View.AmbientOcclusionOptions().apply {
-            enabled = quality != GraphicsQuality.ECO
+            enabled = !ecoMode && !isPureBlack
             radius = 0.04f
             intensity = if (quality == GraphicsQuality.ULTRA) 1.3f else 1.05f
             this.quality = if (quality == GraphicsQuality.ULTRA) View.QualityLevel.HIGH else View.QualityLevel.MEDIUM
@@ -426,11 +512,7 @@ class HoloRenderer(
             setParameter("metallic", 0.48f)
             setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
-        val deckEntity = meshFactory.createBoxEntity(deckMat, castShadows = false, receiveShadows = true)
-        Matrix.setIdentityM(tempMat, 0)
-        Matrix.translateM(tempMat, 0, 0f, -0.0045f, 0.052f)
-        Matrix.scaleM(tempMat, 0, 0.24f, 0.004f, 0.18f)
-        tm.setTransform(tm.getInstance(deckEntity), tempMat)
+        deckEntity = meshFactory.createBoxEntity(deckMat, castShadows = false, receiveShadows = true)
         scene.addEntity(deckEntity)
         stageEntities += deckEntity
 
@@ -440,13 +522,9 @@ class HoloRenderer(
             setParameter("metallic", 0.74f)
             setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
-        val outerPedestal = meshFactory.createCylinderEntity(outerPedestalMat, castShadows = false, receiveShadows = true)
-        Matrix.setIdentityM(tempMat, 0)
-        Matrix.translateM(tempMat, 0, 0f, -0.0018f, 0.034f)
-        Matrix.scaleM(tempMat, 0, 0.112f, 0.0022f, 0.112f)
-        tm.setTransform(tm.getInstance(outerPedestal), tempMat)
-        scene.addEntity(outerPedestal)
-        stageEntities += outerPedestal
+        outerPedestalEntity = meshFactory.createCylinderEntity(outerPedestalMat, castShadows = false, receiveShadows = true)
+        scene.addEntity(outerPedestalEntity)
+        stageEntities += outerPedestalEntity
 
         val innerPedestalMat = mat.createInstance().apply {
             setParameter("baseColor", 0.11f, 0.15f, 0.24f, 1f)
@@ -454,13 +532,10 @@ class HoloRenderer(
             setParameter("metallic", 0.68f)
             setParameter("emissiveColor", 0.01f, 0.06f, 0.10f, 0.35f)
         }
-        val innerPedestal = meshFactory.createCylinderEntity(innerPedestalMat, castShadows = false, receiveShadows = true)
-        Matrix.setIdentityM(tempMat, 0)
-        Matrix.translateM(tempMat, 0, 0f, -0.0005f, 0.034f)
-        Matrix.scaleM(tempMat, 0, 0.076f, 0.0012f, 0.076f)
-        tm.setTransform(tm.getInstance(innerPedestal), tempMat)
-        scene.addEntity(innerPedestal)
-        stageEntities += innerPedestal
+        innerPedestalEntity = meshFactory.createCylinderEntity(innerPedestalMat, castShadows = false, receiveShadows = true)
+        scene.addEntity(innerPedestalEntity)
+        stageEntities += innerPedestalEntity
+        updateStagePedestalVisibility(stageTheme != StageTheme.PURE_BLACK)
 
         ringInnerMat = mat.createInstance().apply {
             setParameter("baseColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 1f)
@@ -670,7 +745,7 @@ class HoloRenderer(
 
     fun selectCastMember(member: CastMember) {
         activeActor.destroy(engine, scene)
-        activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member)
+        activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = bodyStyle)
         updateStageAccentColor(member.accentRgb)
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
         brain.setEmotion(Emotion.HAPPY, System.nanoTime() / 1e9, 4.0)
@@ -681,8 +756,41 @@ class HoloRenderer(
         duetEnabled = enabled
         partnerActor?.destroy(engine, scene)
         partnerActor = if (enabled) {
-            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f)
+            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f, bodyStyle = bodyStyle)
         } else null
+    }
+
+    fun buildScreenCalibrationReport(): JSONObject {
+        val dm = context.resources.displayMetrics
+        val hinge = hingeStateProvider()
+        return JSONObject().apply {
+            put("device_model", Build.MODEL ?: "Android")
+            put("surface_w_px", lastSurfaceW)
+            put("surface_h_px", lastSurfaceH)
+            put("display_w_px", dm.widthPixels)
+            put("display_h_px", dm.heightPixels)
+            put("xdpi", dm.xdpi.toDouble())
+            put("ydpi", dm.ydpi.toDouble())
+            put("density", dm.density.toDouble())
+            put("screen_width_m", screenWidthMeters.toDouble())
+            put("screen_height_m", screenHeightMeters.toDouble())
+            put("hinge_angle_deg", hinge.angleDegrees.toDouble())
+            put("split_ratio", hinge.splitRatio.toDouble())
+            put("calibration_offset", hinge.calibrationOffset.toDouble())
+            put("split_px", lastSplitPx)
+            put("posture", hinge.presentation.name.lowercase())
+            put("eye_x_m", lastEye.x.toDouble())
+            put("eye_y_m", lastEye.y.toDouble())
+            put("eye_z_m", lastEye.z.toDouble())
+            put("tracking_source", trackingSource.name.lowercase())
+            put("body_style", bodyStyle.name.lowercase())
+            put("motion_style", motionStyle.name.lowercase())
+            put("stage_theme", stageTheme.name.lowercase())
+            put("graphics_quality", graphicsQuality.name.lowercase())
+            put("battery_saver", batterySaverEnabled)
+            put("fps", currentFps)
+            put("timestamp_ms", System.currentTimeMillis())
+        }
     }
 
     fun loadGlb(name: String, bytes: ByteBuffer): Boolean {
@@ -750,6 +858,18 @@ class HoloRenderer(
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
         Choreographer.getInstance().postFrameCallback(this)
+
+        // Adaptive frame pacing for Galaxy Z Fold 8 battery optimization
+        val isIdleScene = danceStyle == DanceStyle.NONE && brain.activeAct == null && !voiceAudio.isSpeaking && !voiceAudio.isListeningNow && holoOrbs.isEmpty() && holoDice.isEmpty() && lanterns.isEmpty()
+        val minIntervalNanos = when {
+            batterySaverEnabled || appliedQuality == GraphicsQuality.ECO -> if (isIdleScene) 40_000_000L else 31_000_000L
+            appliedQuality == GraphicsQuality.BALANCED -> 15_500_000L
+            else -> 0L
+        }
+        if (minIntervalNanos > 0L && lastRenderNanos != 0L && (frameTimeNanos - lastRenderNanos) < minIntervalNanos) {
+            return
+        }
+        lastRenderNanos = frameTimeNanos
 
         val dt = if (lastFrameNanos == 0L) 1f / 60f
         else ((frameTimeNanos - lastFrameNanos) / 1e9).toFloat().coerceIn(0.001f, 0.1f)
@@ -849,6 +969,8 @@ class HoloRenderer(
         val wPx = surfaceView.width
         val hPx = surfaceView.height
         if (wPx <= 0 || hPx <= 0) return
+        lastSurfaceW = wPx
+        lastSurfaceH = hPx
 
         val surfaces = if (hinge.presentation == Presentation.STAGE) {
             DisplayLayout.stage(
@@ -866,6 +988,7 @@ class HoloRenderer(
             TrackingSource.DRAG -> Vec3(sin(dragYaw) * 0.46f, dragPitch, cos(dragYaw) * 0.46f)
         }
         val eye = eyeBlender.update(viewerTracker.primaryId, targetEye, tSec)
+        lastEye = eye
 
         // Character dynamically tracks bouncing Holo-Orb if active, otherwise viewer's eyes
         val activeOrb = holoOrbs.lastOrNull()
@@ -909,6 +1032,7 @@ class HoloRenderer(
 
         if (surfaces.presentation == Presentation.STAGE && surfaces.upper != null) {
             val splitPx = (hPx * (1f - hinge.splitRatio)).toInt().coerceIn(1, hPx - 1)
+            lastSplitPx = splitPx
             upperView.viewport = Viewport(0, splitPx, wPx, hPx - splitPx)
             lowerView.viewport = Viewport(0, 0, wPx, splitPx)
             val camU = OffAxis.compute(surfaces.upper, eye)
@@ -938,6 +1062,7 @@ class HoloRenderer(
     }
 
     private fun stepHolographicStage(dt: Float, voicePhase: VoicePhase, audioEnergy: Float) {
+        if (stageTheme == StageTheme.PURE_BLACK) return
         val tm = engine.transformManager
         val isListening = voicePhase == VoicePhase.LISTENING
         val isThinking = voicePhase == VoicePhase.THINKING
@@ -1375,6 +1500,7 @@ class HoloRenderer(
         engine.destroyColorGrading(colorGrading)
         engine.destroyIndirectLight(indirectLight)
         engine.destroySkybox(skybox)
+        engine.destroySkybox(pureBlackSkybox)
         meshFactory.destroy()
         clayMaterial?.let { engine.destroyMaterial(it) }
         assetLoader.destroy()

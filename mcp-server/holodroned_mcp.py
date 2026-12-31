@@ -72,6 +72,7 @@ LOCAL_LLM_MODEL = os.environ.get("LOCAL_LLM_MODEL", "hermes-rabbit:4b")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Documents" / "HoloDroned_Notes.md")))
+SCREEN_REPORT_FILE = _SCRIPT_DIR / "last_screen_report.json"
 
 SYSTEM_PROMPT = (
     "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro. "
@@ -80,7 +81,7 @@ SYSTEM_PROMPT = (
     "- gesture (string): one of wave, giggle, cheer, offer, appear, listen, think, nap\n"
     "- emotion (string): one of neutral, happy, curious, excited, calm, surprised\n"
     "- mac_action (optional object or null): {\"name\": \"open_app|volume|media|dark_mode|quick_note|web_search|mac_status\", \"arg\": \"...\"}\n"
-    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
+    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|set_body_style|set_motion_style|set_battery_saver|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
 )
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -89,6 +90,7 @@ _bridge_loop: Optional[asyncio.AbstractEventLoop] = None
 _active_ws: Optional["_StdlibWebSocket"] = None
 _pending: dict[str, asyncio.Future] = {}
 _last_state: dict[str, Any] = {}
+_last_screen_report: dict[str, Any] = {}
 _chat_history: list[dict[str, str]] = []
 _MAX_HISTORY_TURNS = 12
 _low_batt_notified: bool = False
@@ -239,26 +241,41 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             await _send_http_json(writer, "200 OK", result)
             return
 
+        if method == "GET" and path == "/screen-report":
+            report = _last_screen_report
+            if not report and SCREEN_REPORT_FILE.exists():
+                try:
+                    report = json.loads(SCREEN_REPORT_FILE.read_text(encoding="utf-8"))
+                except Exception:
+                    report = {}
+            await _send_http_json(writer, "200 OK", {
+                "ok": bool(report),
+                "report": report,
+                "file": str(SCREEN_REPORT_FILE),
+            })
+            return
+
         if method == "GET" and path == "/health":
             telem = await asyncio.to_thread(_get_mac_telemetry)
             ips = await asyncio.to_thread(_detect_host_ips)
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v7.1-portable",
+                "version": "v8.0-portable",
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
                 "lan_ip": ips.get("lan_ip", ""),
                 "port": WS_PORT,
                 "fold_connected": _active_ws is not None and not _active_ws.closed,
+                "has_screen_report": bool(_last_screen_report) or SCREEN_REPORT_FILE.exists(),
                 "history_turns": len(_chat_history) // 2,
                 "telemetry": telem,
             })
             return
 
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v7 WS & Webhook Bridge",
-            "endpoints": ["ws://host:8765", "GET /health", "POST /notify"],
+            "service": "HoloDroned v8 WS & Webhook Bridge",
+            "endpoints": ["ws://host:8765", "GET /health", "GET /screen-report", "POST /notify"],
         })
         return
 
@@ -583,6 +600,11 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
         }
 
     theme_map = {
+        "pure black": ("pure_black", "Pure Black"),
+        "black mode": ("pure_black", "Pure Black"),
+        "black background": ("pure_black", "Pure Black"),
+        "oled black": ("pure_black", "Pure Black"),
+        "stealth black": ("pure_black", "Pure Black"),
         "cyber dock": ("cyber_dock", "Cyber Dock"),
         "zen garden": ("zen_garden", "Zen Garden"),
         "cozy lamp": ("cozy_lamp", "Cozy Lamp"),
@@ -599,6 +621,59 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
                 "action_title": f"Theme → {label}",
                 "action_detail": "3D lighting & skybox updated",
             }
+
+    body_map = {
+        "chibi": ("chibi", "Chibi"),
+        "adult": ("adult", "Adult"),
+        "boxy": ("boxy", "Boxy"),
+    }
+    for phrase, (body_id, label) in body_map.items():
+        if re.search(rf"\b({re.escape(phrase)}\s+(?:mode|style|body|profile)|switch to {re.escape(phrase)})\b", low):
+            return {
+                "holo_action": {"cmd": "set_body_style", "style": body_id},
+                "reply": f"Switching body profile to {label}.",
+                "gesture": "appear",
+                "emotion": "happy",
+                "action_title": f"Body → {label}",
+                "action_detail": "3D silhouette updated",
+            }
+
+    if re.search(r"\b(natural mode|natural movement|natural gait)\b", low):
+        return {
+            "holo_action": {"cmd": "set_motion_style", "style": "natural"},
+            "reply": "Switching to smooth natural movement.",
+            "gesture": "offer",
+            "emotion": "calm",
+            "action_title": "Motion → Natural",
+            "action_detail": "Granular articulated gait",
+        }
+    if re.search(r"\b(robot mode|bobble mode|robotic movement)\b", low):
+        return {
+            "holo_action": {"cmd": "set_motion_style", "style": "robot"},
+            "reply": "Switching to classic robot bobble mode!",
+            "gesture": "cheer",
+            "emotion": "excited",
+            "action_title": "Motion → Robot",
+            "action_detail": "Playful classic bobble",
+        }
+    if re.search(r"\bbattery saver\s+(on|enable)\b", low):
+        return {
+            "holo_action": {"cmd": "set_battery_saver", "enabled": True},
+            "reply": "Turning battery saver on with adaptive frame pacing.",
+            "gesture": "offer",
+            "emotion": "calm",
+            "action_title": "Battery Saver → On",
+            "action_detail": "Adaptive 24-30 FPS pacing",
+        }
+    if re.search(r"\bbattery saver\s+(off|disable)\b", low):
+        return {
+            "holo_action": {"cmd": "set_battery_saver", "enabled": False},
+            "reply": "Turning battery saver off for full frame rate.",
+            "gesture": "cheer",
+            "emotion": "happy",
+            "action_title": "Battery Saver → Off",
+            "action_detail": "Full frame rate restored",
+        }
 
     if re.search(r"\b(flip a coin|coin flip|heads or tails)\b", low):
         return {
@@ -879,7 +954,7 @@ async def _telemetry_pusher(websocket: _StdlibWebSocket) -> None:
 
 
 async def _ws_handler(websocket: _StdlibWebSocket) -> None:
-    global _active_ws, _last_state
+    global _active_ws, _last_state, _last_screen_report
     _active_ws = websocket
     telem_task = asyncio.create_task(_telemetry_pusher(websocket))
     try:
@@ -891,6 +966,12 @@ async def _ws_handler(websocket: _StdlibWebSocket) -> None:
             mtype = msg.get("type")
             if mtype == "state":
                 _last_state = msg
+            elif mtype == "screen_report":
+                _last_screen_report = msg
+                try:
+                    SCREEN_REPORT_FILE.write_text(json.dumps(msg, indent=2), encoding="utf-8")
+                except Exception:
+                    pass
             elif mtype == "mac_action":
                 res = await asyncio.to_thread(_execute_mac_action, msg.get("name", ""), msg.get("arg", ""))
                 await websocket.send(json.dumps({
@@ -1002,9 +1083,43 @@ def set_mode(mode: str = "companion") -> dict[str, Any]:
 
 
 @mcp.tool()
-def set_theme(theme: str = "cyber_dock") -> dict[str, Any]:
-    """Switch 3D stage theme: cyber_dock, zen_garden, cozy_lamp, or starfield."""
+def set_theme(theme: str = "pure_black") -> dict[str, Any]:
+    """Switch 3D stage theme: pure_black, cyber_dock, zen_garden, cozy_lamp, or starfield."""
     return _call_bridge({"cmd": "set_theme", "theme": theme})
+
+
+@mcp.tool()
+def set_body_style(style: str = "chibi") -> dict[str, Any]:
+    """Switch character silhouette profile: chibi (slender stylized), adult (tall slender), or boxy (classic)."""
+    return _call_bridge({"cmd": "set_body_style", "style": style})
+
+
+@mcp.tool()
+def set_motion_style(style: str = "natural") -> dict[str, Any]:
+    """Switch character gait & motion feel: natural (granular articulated) or robot (classic bobble)."""
+    return _call_bridge({"cmd": "set_motion_style", "style": style})
+
+
+@mcp.tool()
+def set_battery_saver(enabled: bool = True) -> dict[str, Any]:
+    """Toggle adaptive FPS battery-saver pacing (24-30 FPS idle/active) on the Fold 8."""
+    return _call_bridge({"cmd": "set_battery_saver", "enabled": enabled})
+
+
+@mcp.tool()
+def get_screen_calibration() -> dict[str, Any]:
+    """Request a live Z Fold 8 screen/3D calibration report (or return the last saved report)."""
+    live = _call_bridge({"cmd": "get_screen_report"})
+    if "error" not in live:
+        return live
+    if _last_screen_report:
+        return _last_screen_report
+    if SCREEN_REPORT_FILE.exists():
+        try:
+            return json.loads(SCREEN_REPORT_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return live
 
 
 @mcp.tool()
@@ -1081,7 +1196,7 @@ if __name__ == "__main__":
         ips = _detect_host_ips()
         ts = ips.get("tailscale_ip") or ips.get("lan_ip") or "localhost"
         print(
-            f"HoloDroned v7.1 Portable WS/Webhook/AI bridge ({_OS_NAME}) listening on "
+            f"HoloDroned v8.0 Portable WS/Webhook/AI bridge ({_OS_NAME}) listening on "
             f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT})",
             flush=True,
         )

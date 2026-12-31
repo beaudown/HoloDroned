@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.MotionEvent
 import android.view.SurfaceView
@@ -25,6 +26,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -39,9 +43,11 @@ import com.holodroned.app.bridge.RemoteBridge
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.Emotion
+import com.holodroned.app.core.MotionStyle
 import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeController
+import com.holodroned.app.render.BodyStyle
 import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
@@ -60,8 +66,12 @@ import kotlin.math.hypot
 
 private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
 private val KEY_CAST = stringPreferencesKey("cast")
+private val KEY_BODY_STYLE = stringPreferencesKey("body_style")
+private val KEY_MOTION_STYLE = stringPreferencesKey("motion_style")
 private val KEY_MODE = stringPreferencesKey("mode")
 private val KEY_QUALITY = stringPreferencesKey("quality")
+private val KEY_BATTERY_SAVER = booleanPreferencesKey("battery_saver")
+private val KEY_FULLSCREEN = booleanPreferencesKey("fullscreen")
 private val KEY_THEME = stringPreferencesKey("theme")
 private val KEY_AMBIENT = stringPreferencesKey("ambient")
 private val KEY_WS_URL = stringPreferencesKey("ws_url")
@@ -82,10 +92,15 @@ class MainActivity : ComponentActivity() {
 
     private var activeMode by mutableStateOf(StageMode.COMPANION)
     private var activeCast by mutableStateOf(CastMember.PIM)
+    private var bodyStyle by mutableStateOf(BodyStyle.CHIBI)
+    private var motionStyle by mutableStateOf(MotionStyle.NATURAL)
     private var stageTheme by mutableStateOf(StageTheme.CYBER_DOCK)
+    private var lastNonBlackTheme: StageTheme = StageTheme.CYBER_DOCK
     private var ambientSound by mutableStateOf(AmbientSound.OFF)
     private var modelClips by mutableStateOf<List<String>>(emptyList())
     private var graphicsQuality by mutableStateOf(GraphicsQuality.BALANCED)
+    private var batterySaverEnabled by mutableStateOf(false)
+    private var fullScreenEnabled by mutableStateOf(true)
     private var liveFps by mutableIntStateOf(60)
     private var savedWsUrl by mutableStateOf(DEFAULT_WS_URL)
     private var duetEnabled by mutableStateOf(false)
@@ -130,10 +145,31 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+    private fun applyFullScreen(enabled: Boolean) {
+        WindowCompat.setDecorFitsSystemWindows(window, !enabled)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (enabled) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
+        }
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (enabled) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Utils.init()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyFullScreen(fullScreenEnabled)
 
         surfaceView = SurfaceView(this)
         hingeController = HingeController(this, lifecycleScope)
@@ -191,9 +227,24 @@ class MainActivity : ComponentActivity() {
                 if (mode == StageMode.REAL_OBJECT) { lowerLockout = true; renderer.lowerTouchLockout = true }
             },
             onRemoteCast = { cast -> activeCast = cast },
+            onRemoteBodyStyle = { style ->
+                bodyStyle = style
+                savePref(KEY_BODY_STYLE, style.name)
+            },
+            onRemoteMotionStyle = { style ->
+                motionStyle = style
+                savePref(KEY_MOTION_STYLE, style.name)
+            },
+            onRemoteBatterySaver = { enabled ->
+                batterySaverEnabled = enabled
+                saveBoolPref(KEY_BATTERY_SAVER, enabled)
+            },
             onRemoteDance = { style -> danceStyle = style },
             onRemoteQuality = { q -> graphicsQuality = q },
-            onRemoteTheme = { th -> stageTheme = th },
+            onRemoteTheme = { th ->
+                if (th != StageTheme.PURE_BLACK) lastNonBlackTheme = th
+                stageTheme = th
+            },
             onRemoteAmbient = { amb -> ambientSound = amb },
             onRollDie = { sides ->
                 renderer.rollHoloDie(sides) { result ->
@@ -206,6 +257,7 @@ class MainActivity : ComponentActivity() {
                 nightLightEnabled = true
                 renderer.nightLightEnabled = true
                 stageTheme = StageTheme.COZY_LAMP
+                lastNonBlackTheme = StageTheme.COZY_LAMP
                 renderer.setStageTheme(StageTheme.COZY_LAMP)
                 ambientSound = AmbientSound.LOFI_DRONE
                 voiceAudio.setAmbientSound(AmbientSound.LOFI_DRONE)
@@ -219,14 +271,26 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val prefs = runCatching { holoPrefs.data.first() }.getOrNull()
             val restoredCast = prefs?.get(KEY_CAST)?.let { runCatching { CastMember.valueOf(it) }.getOrNull() }
+            val restoredBody = prefs?.get(KEY_BODY_STYLE)?.let { runCatching { BodyStyle.valueOf(it) }.getOrNull() }
+            val restoredMotion = prefs?.get(KEY_MOTION_STYLE)?.let { runCatching { MotionStyle.valueOf(it) }.getOrNull() }
             val restoredMode = prefs?.get(KEY_MODE)?.let { runCatching { StageMode.valueOf(it) }.getOrNull() }
             val restoredQuality = prefs?.get(KEY_QUALITY)?.let { runCatching { GraphicsQuality.valueOf(it) }.getOrNull() }
+            val restoredBatterySaver = prefs?.get(KEY_BATTERY_SAVER) ?: false
+            val restoredFullScreen = prefs?.get(KEY_FULLSCREEN) ?: true
             val restoredTheme = prefs?.get(KEY_THEME)?.let { runCatching { StageTheme.valueOf(it) }.getOrNull() }
             val restoredAmbient = prefs?.get(KEY_AMBIENT)?.let { runCatching { AmbientSound.valueOf(it) }.getOrNull() }
             val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
             val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: false
             val restoredFlex = prefs?.get(KEY_FLEX_DASH) ?: true
 
+            if (restoredBody != null) {
+                bodyStyle = restoredBody
+                renderer.setBodyStyle(restoredBody)
+            }
+            if (restoredMotion != null) {
+                motionStyle = restoredMotion
+                renderer.setMotionStyle(restoredMotion)
+            }
             if (restoredCast != null && restoredCast != activeCast) {
                 activeCast = restoredCast
                 renderer.selectCastMember(restoredCast)
@@ -243,7 +307,13 @@ class MainActivity : ComponentActivity() {
                 graphicsQuality = restoredQuality
                 renderer.setGraphicsQuality(restoredQuality)
             }
+            batterySaverEnabled = restoredBatterySaver
+            renderer.setBatterySaver(restoredBatterySaver)
+            fullScreenEnabled = restoredFullScreen
+            runOnUiThread { applyFullScreen(restoredFullScreen) }
+
             if (restoredTheme != null) {
+                if (restoredTheme != StageTheme.PURE_BLACK) lastNonBlackTheme = restoredTheme
                 stageTheme = restoredTheme
                 renderer.setStageTheme(restoredTheme)
             }
@@ -279,7 +349,6 @@ class MainActivity : ComponentActivity() {
                         val dx = ev.x - downTouchX
                         val dy = ev.y - downTouchY
                         if (hypot(dx.toDouble(), dy.toDouble()) > 90.0) {
-                            // Flick/swipe tosses a glowing 3D Holo-Orb across the stage!
                             renderer.tossHoloOrb(dx * 0.00045f, dy * 0.00035f)
                         } else {
                             renderer.onStageTapped()
@@ -302,7 +371,6 @@ class MainActivity : ComponentActivity() {
             val macTelemetry by remoteBridge.macTelemetry.collectAsState()
             val actionFeedback by remoteBridge.actionFeedback.collectAsState()
 
-            // Live 1-second Pomodoro Focus Countdown
             LaunchedEffect(focusRunning) {
                 while (focusRunning && focusSecondsLeft > 0) {
                     delay(1000L)
@@ -324,10 +392,14 @@ class MainActivity : ComponentActivity() {
                         hinge = hinge,
                         activeMode = activeMode,
                         activeCast = activeCast,
+                        bodyStyle = bodyStyle,
+                        motionStyle = motionStyle,
                         stageTheme = stageTheme,
                         ambientSound = ambientSound,
                         modelClips = modelClips,
                         graphicsQuality = graphicsQuality,
+                        batterySaverEnabled = batterySaverEnabled,
+                        fullScreenEnabled = fullScreenEnabled,
                         liveFps = liveFps,
                         savedWsUrl = savedWsUrl,
                         duetEnabled = duetEnabled,
@@ -364,9 +436,23 @@ class MainActivity : ComponentActivity() {
                             modelClips = emptyList()
                             savePref(KEY_CAST, it.name)
                         },
+                        onSelectBodyStyle = {
+                            bodyStyle = it; renderer.setBodyStyle(it)
+                            savePref(KEY_BODY_STYLE, it.name)
+                        },
+                        onSelectMotionStyle = {
+                            motionStyle = it; renderer.setMotionStyle(it)
+                            savePref(KEY_MOTION_STYLE, it.name)
+                        },
                         onSelectTheme = {
+                            if (it != StageTheme.PURE_BLACK) lastNonBlackTheme = it
                             stageTheme = it; renderer.setStageTheme(it)
                             savePref(KEY_THEME, it.name)
+                        },
+                        onTogglePureBlack = { enabled ->
+                            val target = if (enabled) StageTheme.PURE_BLACK else lastNonBlackTheme
+                            stageTheme = target; renderer.setStageTheme(target)
+                            savePref(KEY_THEME, target.name)
                         },
                         onSelectAmbient = {
                             ambientSound = it; voiceAudio.setAmbientSound(it)
@@ -382,6 +468,19 @@ class MainActivity : ComponentActivity() {
                             graphicsQuality = it; renderer.setGraphicsQuality(it)
                             savePref(KEY_QUALITY, it.name)
                         },
+                        onToggleBatterySaver = {
+                            batterySaverEnabled = it; renderer.setBatterySaver(it)
+                            saveBoolPref(KEY_BATTERY_SAVER, it)
+                        },
+                        onToggleFullScreen = {
+                            fullScreenEnabled = it
+                            applyFullScreen(it)
+                            saveBoolPref(KEY_FULLSCREEN, it)
+                        },
+                        onQuickConnectToggle = {
+                            if (mcpConnected) remoteBridge.disconnect() else remoteBridge.connect(savedWsUrl)
+                        },
+                        onSendScreenReport = { remoteBridge.sendScreenReport() },
                         onToggleDuet = { duetEnabled = it; renderer.setDuet(it) },
                         onToggleTurntable = { turntableEnabled = it; renderer.turntableEnabled = it },
                         onToggleNightLight = { nightLightEnabled = it; renderer.nightLightEnabled = it },
@@ -464,8 +563,14 @@ class MainActivity : ComponentActivity() {
         }.also { it.start(this) }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyFullScreen(fullScreenEnabled)
+    }
+
     override fun onResume() {
         super.onResume()
+        applyFullScreen(fullScreenEnabled)
         hingeController.start(); motionFallback.start(); renderer.start(); voiceAudio.resumeAmbient()
     }
 

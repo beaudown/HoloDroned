@@ -7,7 +7,9 @@ import com.holodroned.app.audio.VoiceAudioEngine
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.Emotion
+import com.holodroned.app.core.MotionStyle
 import com.holodroned.app.fold.HingeController
+import com.holodroned.app.render.BodyStyle
 import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
@@ -48,6 +50,9 @@ class RemoteBridge(
     private val voiceAudio: VoiceAudioEngine,
     private val onRemoteMode: (StageMode) -> Unit = {},
     private val onRemoteCast: (CastMember) -> Unit = {},
+    private val onRemoteBodyStyle: (BodyStyle) -> Unit = {},
+    private val onRemoteMotionStyle: (MotionStyle) -> Unit = {},
+    private val onRemoteBatterySaver: (Boolean) -> Unit = {},
     private val onRemoteDance: (DanceStyle) -> Unit = {},
     private val onRemoteQuality: (GraphicsQuality) -> Unit = {},
     private val onRemoteTheme: (StageTheme) -> Unit = {},
@@ -164,6 +169,19 @@ class RemoteBridge(
         }
     }
 
+    fun sendScreenReport(ws: WebSocket? = socket, reqId: String = ""): Boolean {
+        val report = renderer.buildScreenCalibrationReport().apply {
+            put("type", "screen_report")
+            if (reqId.isNotBlank()) put("id", reqId)
+        }
+        if (!_connected.value || ws == null || !ws.send(report.toString())) {
+            postActionFeedback("MacBook Offline", "Connect MCP to send calibration", ok = false)
+            return false
+        }
+        postActionFeedback("Screen Report Sent", "${report.optInt("surface_w_px")}x${report.optInt("surface_h_px")} @ ${report.optDouble("hinge_angle_deg").toInt()}°", ok = true)
+        return true
+    }
+
     private fun postActionFeedback(title: String, detail: String, ok: Boolean) {
         if (title.isBlank()) return
         _actionFeedback.value = ActionFeedback(title, detail, ok, System.currentTimeMillis())
@@ -192,6 +210,30 @@ class RemoteBridge(
 
         when (cmd) {
             "get_state" -> sendState(ws, reqId)
+            "get_screen_report" -> {
+                sendScreenReport(ws, reqId)
+                sendAck(ws, reqId, "ok")
+            }
+            "set_body_style" -> {
+                val rawStyle = json.optString("style").ifBlank { json.optString("value", "CHIBI") }
+                val style = runCatching { BodyStyle.valueOf(rawStyle.uppercase()) }.getOrDefault(BodyStyle.CHIBI)
+                renderer.setBodyStyle(style)
+                onRemoteBodyStyle(style)
+                sendAck(ws, reqId, "ok")
+            }
+            "set_motion_style" -> {
+                val rawStyle = json.optString("style").ifBlank { json.optString("value", "NATURAL") }
+                val style = runCatching { MotionStyle.valueOf(rawStyle.uppercase()) }.getOrDefault(MotionStyle.NATURAL)
+                renderer.setMotionStyle(style)
+                onRemoteMotionStyle(style)
+                sendAck(ws, reqId, "ok")
+            }
+            "set_battery_saver" -> {
+                val enabled = json.optBoolean("enabled", true)
+                renderer.setBatterySaver(enabled)
+                onRemoteBatterySaver(enabled)
+                sendAck(ws, reqId, "ok")
+            }
             "action_result" -> {
                 postActionFeedback(
                     json.optString("action_title", ""),
@@ -319,6 +361,9 @@ class RemoteBridge(
             put("animations", JSONArray(renderer.activeActor.animationNames()))
             put("stage_mode", renderer.stageMode.name.lowercase())
             put("stage_theme", renderer.stageTheme.name.lowercase())
+            put("body_style", renderer.bodyStyle.name.lowercase())
+            put("motion_style", renderer.motionStyle.name.lowercase())
+            put("battery_saver", renderer.batterySaverEnabled)
             put("ambient_sound", voiceAudio.ambientSound.name.lowercase())
             put("graphics_quality", renderer.graphicsQuality.name.lowercase())
             put("fps", renderer.currentFps)
