@@ -32,6 +32,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
 import com.google.android.filament.utils.Utils
 import com.holodroned.app.audio.AiBackend
+import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceAudioEngine
 import com.holodroned.app.audio.VoiceSource
 import com.holodroned.app.bridge.RemoteBridge
@@ -45,6 +46,7 @@ import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
+import com.holodroned.app.render.StageTheme
 import com.holodroned.app.render.TravelDirection
 import com.holodroned.app.render.VoicePhase
 import com.holodroned.app.tracking.EyeTracker
@@ -60,6 +62,8 @@ private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
 private val KEY_CAST = stringPreferencesKey("cast")
 private val KEY_MODE = stringPreferencesKey("mode")
 private val KEY_QUALITY = stringPreferencesKey("quality")
+private val KEY_THEME = stringPreferencesKey("theme")
+private val KEY_AMBIENT = stringPreferencesKey("ambient")
 private val KEY_WS_URL = stringPreferencesKey("ws_url")
 private val KEY_HANDS_FREE = booleanPreferencesKey("hands_free")
 private val KEY_FLEX_DASH = booleanPreferencesKey("flex_dashboard")
@@ -78,6 +82,9 @@ class MainActivity : ComponentActivity() {
 
     private var activeMode by mutableStateOf(StageMode.COMPANION)
     private var activeCast by mutableStateOf(CastMember.PIM)
+    private var stageTheme by mutableStateOf(StageTheme.CYBER_DOCK)
+    private var ambientSound by mutableStateOf(AmbientSound.OFF)
+    private var modelClips by mutableStateOf<List<String>>(emptyList())
     private var graphicsQuality by mutableStateOf(GraphicsQuality.BALANCED)
     private var liveFps by mutableIntStateOf(60)
     private var savedWsUrl by mutableStateOf(DEFAULT_WS_URL)
@@ -119,6 +126,7 @@ class MainActivity : ComponentActivity() {
             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.glb"
             if (renderer.loadGlb(name, ByteBuffer.wrap(bytes))) {
                 activeMode = StageMode.MODEL_VIEWER
+                modelClips = renderer.activeAnimationNames()
             }
         }
 
@@ -184,7 +192,28 @@ class MainActivity : ComponentActivity() {
             },
             onRemoteCast = { cast -> activeCast = cast },
             onRemoteDance = { style -> danceStyle = style },
-            onRemoteQuality = { q -> graphicsQuality = q }
+            onRemoteQuality = { q -> graphicsQuality = q },
+            onRemoteTheme = { th -> stageTheme = th },
+            onRemoteAmbient = { amb -> ambientSound = amb },
+            onRollDie = { sides ->
+                renderer.rollHoloDie(sides) { result ->
+                    runOnUiThread { voiceAudio.speak(result) }
+                }
+            },
+            onFocusMacro = {
+                activeMode = StageMode.FOCUS
+                renderer.stageMode = StageMode.FOCUS
+                nightLightEnabled = true
+                renderer.nightLightEnabled = true
+                stageTheme = StageTheme.COZY_LAMP
+                renderer.setStageTheme(StageTheme.COZY_LAMP)
+                ambientSound = AmbientSound.LOFI_DRONE
+                voiceAudio.setAmbientSound(AmbientSound.LOFI_DRONE)
+                focusSecondsLeft = DEFAULT_FOCUS_SEC
+                focusRunning = true
+                renderer.focusTimerRunning = true
+                renderer.brain.trigger(Act.NAP, System.nanoTime() / 1e9)
+            }
         )
 
         lifecycleScope.launch {
@@ -192,6 +221,8 @@ class MainActivity : ComponentActivity() {
             val restoredCast = prefs?.get(KEY_CAST)?.let { runCatching { CastMember.valueOf(it) }.getOrNull() }
             val restoredMode = prefs?.get(KEY_MODE)?.let { runCatching { StageMode.valueOf(it) }.getOrNull() }
             val restoredQuality = prefs?.get(KEY_QUALITY)?.let { runCatching { GraphicsQuality.valueOf(it) }.getOrNull() }
+            val restoredTheme = prefs?.get(KEY_THEME)?.let { runCatching { StageTheme.valueOf(it) }.getOrNull() }
+            val restoredAmbient = prefs?.get(KEY_AMBIENT)?.let { runCatching { AmbientSound.valueOf(it) }.getOrNull() }
             val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
             val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: false
             val restoredFlex = prefs?.get(KEY_FLEX_DASH) ?: true
@@ -211,6 +242,14 @@ class MainActivity : ComponentActivity() {
             if (restoredQuality != null) {
                 graphicsQuality = restoredQuality
                 renderer.setGraphicsQuality(restoredQuality)
+            }
+            if (restoredTheme != null) {
+                stageTheme = restoredTheme
+                renderer.setStageTheme(restoredTheme)
+            }
+            if (restoredAmbient != null) {
+                ambientSound = restoredAmbient
+                voiceAudio.setAmbientSound(restoredAmbient)
             }
             handsFreeEnabled = restoredHandsFree
             voiceAudio.handsFreeEnabled = restoredHandsFree
@@ -285,6 +324,9 @@ class MainActivity : ComponentActivity() {
                         hinge = hinge,
                         activeMode = activeMode,
                         activeCast = activeCast,
+                        stageTheme = stageTheme,
+                        ambientSound = ambientSound,
+                        modelClips = modelClips,
                         graphicsQuality = graphicsQuality,
                         liveFps = liveFps,
                         savedWsUrl = savedWsUrl,
@@ -319,7 +361,22 @@ class MainActivity : ComponentActivity() {
                         },
                         onSelectCast = {
                             activeCast = it; renderer.selectCastMember(it)
+                            modelClips = emptyList()
                             savePref(KEY_CAST, it.name)
+                        },
+                        onSelectTheme = {
+                            stageTheme = it; renderer.setStageTheme(it)
+                            savePref(KEY_THEME, it.name)
+                        },
+                        onSelectAmbient = {
+                            ambientSound = it; voiceAudio.setAmbientSound(it)
+                            savePref(KEY_AMBIENT, it.name)
+                        },
+                        onPlayClip = { clip -> renderer.playActiveClip(clip) },
+                        onRollDie = {
+                            renderer.rollHoloDie(6) { result ->
+                                runOnUiThread { voiceAudio.speak(result) }
+                            }
                         },
                         onSelectQuality = {
                             graphicsQuality = it; renderer.setGraphicsQuality(it)
@@ -409,11 +466,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        hingeController.start(); motionFallback.start(); renderer.start()
+        hingeController.start(); motionFallback.start(); renderer.start(); voiceAudio.resumeAmbient()
     }
 
     override fun onPause() {
-        voiceAudio.stopListening()
+        voiceAudio.stopListening(); voiceAudio.pauseAmbient()
         renderer.stop(); motionFallback.stop(); hingeController.stop()
         super.onPause()
     }

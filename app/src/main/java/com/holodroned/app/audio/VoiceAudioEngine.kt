@@ -32,6 +32,13 @@ enum class AiBackend(val label: String) {
     GEMINI_API("Gemini API")
 }
 
+enum class AmbientSound(val label: String) {
+    OFF("Off"),
+    RAIN("Soft Rain"),
+    WARM_HUM("Warm Hearth"),
+    LOFI_DRONE("Focus Drone")
+}
+
 /**
  * Unified sound & conversational speech engine:
  * - Offline Tinyfolk-style procedural synth (chirp + lantern/orb knock via AudioTrack)
@@ -56,6 +63,10 @@ class VoiceAudioEngine(
     @Volatile private var speechStartSec: Double = 0.0
     @Volatile private var speechCadenceHz: Double = 5.4
     @Volatile private var consecutiveErrors: Int = 0
+
+    @Volatile var ambientSound: AmbientSound = AmbientSound.OFF; private set
+    @Volatile private var ambientRunning: Boolean = false
+    private var ambientThread: Thread? = null
 
     private val synthExec = Executors.newSingleThreadExecutor()
     private val synthBusy = AtomicBoolean(false)
@@ -288,7 +299,78 @@ class VoiceAudioEngine(
         }
     }
 
+    fun setAmbientSound(sound: AmbientSound) {
+        ambientSound = sound
+        if (sound == AmbientSound.OFF) {
+            ambientRunning = false
+            ambientThread = null
+            return
+        }
+        if (ambientRunning) return
+        ambientRunning = true
+        ambientThread = Thread {
+            val sr = 16000
+            val chunkSamples = 1600
+            val pcm = ShortArray(chunkSamples)
+            val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT).coerceAtLeast(chunkSamples * 4)
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(sr).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setBufferSizeInBytes(minBuf)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull() ?: run { ambientRunning = false; return@Thread }
+            var rng = 0x5DEECE66DL
+            var lp = 0.0
+            var phase = 0.0
+            runCatching {
+                track.play()
+                while (ambientRunning && ambientSound != AmbientSound.OFF) {
+                    val duck = if (isSpeaking || isListeningNow) 0.20 else 1.0
+                    val mode = ambientSound
+                    for (i in 0 until chunkSamples) {
+                        rng = (rng * 0x5DEECE66DL + 0xBL) and 0xFFFFFFFFFFFFL
+                        val white = ((rng ushr 32).toDouble() / 65536.0) * 2.0 - 1.0
+                        val sample = when (mode) {
+                            AmbientSound.RAIN -> {
+                                lp += (white - lp) * 0.14
+                                lp * 0.14
+                            }
+                            AmbientSound.WARM_HUM -> {
+                                lp += (white - lp) * 0.05
+                                phase += 1.0 / sr
+                                val crackle = if ((rng and 0x3FFL) == 0L) white * 0.22 else 0.0
+                                (lp * 0.10 + sin(2.0 * PI * 92.0 * phase) * 0.035 + crackle)
+                            }
+                            AmbientSound.LOFI_DRONE -> {
+                                phase += 1.0 / sr
+                                val swell = 0.7 + 0.3 * sin(2.0 * PI * 0.12 * phase)
+                                (sin(2.0 * PI * 110.0 * phase) * 0.05 + sin(2.0 * PI * 164.81 * phase) * 0.035 + sin(2.0 * PI * 220.0 * phase) * 0.02) * swell
+                            }
+                            AmbientSound.OFF -> 0.0
+                        } * duck
+                        pcm[i] = (sample * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    }
+                    track.write(pcm, 0, chunkSamples)
+                }
+            }
+            runCatching { track.stop(); track.release() }
+            ambientRunning = false
+        }.apply { isDaemon = true; start() }
+    }
+
+    fun pauseAmbient() {
+        ambientRunning = false
+        ambientThread = null
+    }
+
+    fun resumeAmbient() {
+        if (ambientSound != AmbientSound.OFF && !ambientRunning) setAmbientSound(ambientSound)
+    }
+
     fun destroy() {
+        pauseAmbient()
         mainHandler.removeCallbacks(rearmRunnable)
         mainHandler.post { recognizer?.destroy(); recognizer = null }
         tts?.shutdown(); tts = null

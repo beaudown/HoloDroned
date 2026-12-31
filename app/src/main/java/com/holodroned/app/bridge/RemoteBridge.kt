@@ -2,6 +2,7 @@ package com.holodroned.app.bridge
 
 import android.os.Handler
 import android.os.Looper
+import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceAudioEngine
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
@@ -11,6 +12,7 @@ import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
+import com.holodroned.app.render.StageTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,7 +49,11 @@ class RemoteBridge(
     private val onRemoteMode: (StageMode) -> Unit = {},
     private val onRemoteCast: (CastMember) -> Unit = {},
     private val onRemoteDance: (DanceStyle) -> Unit = {},
-    private val onRemoteQuality: (GraphicsQuality) -> Unit = {}
+    private val onRemoteQuality: (GraphicsQuality) -> Unit = {},
+    private val onRemoteTheme: (StageTheme) -> Unit = {},
+    private val onRemoteAmbient: (AmbientSound) -> Unit = {},
+    private val onRollDie: (Int) -> Unit = {},
+    private val onFocusMacro: () -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -239,6 +245,29 @@ class RemoteBridge(
                 onRemoteQuality(q)
                 sendAck(ws, reqId, "ok")
             }
+            "set_theme" -> {
+                val rawT = json.optString("theme").ifBlank { json.optString("value", "CYBER_DOCK") }
+                val t = runCatching { StageTheme.valueOf(rawT.uppercase()) }.getOrDefault(StageTheme.CYBER_DOCK)
+                renderer.setStageTheme(t)
+                onRemoteTheme(t)
+                sendAck(ws, reqId, "ok")
+            }
+            "set_ambient" -> {
+                val rawA = json.optString("sound").ifBlank { json.optString("value", "OFF") }
+                val a = runCatching { AmbientSound.valueOf(rawA.uppercase()) }.getOrDefault(AmbientSound.OFF)
+                voiceAudio.setAmbientSound(a)
+                onRemoteAmbient(a)
+                sendAck(ws, reqId, "ok")
+            }
+            "roll_die" -> {
+                val sides = json.optInt("sides", 6).coerceIn(2, 100)
+                onRollDie(sides)
+                sendAck(ws, reqId, "ok")
+            }
+            "start_focus_macro" -> {
+                onFocusMacro()
+                sendAck(ws, reqId, "ok")
+            }
             "spawn_lantern" -> {
                 renderer.spawnLantern()
                 sendAck(ws, reqId, "ok")
@@ -289,6 +318,8 @@ class RemoteBridge(
             put("actor_kind", renderer.activeActor.kind)
             put("animations", JSONArray(renderer.activeActor.animationNames()))
             put("stage_mode", renderer.stageMode.name.lowercase())
+            put("stage_theme", renderer.stageTheme.name.lowercase())
+            put("ambient_sound", voiceAudio.ambientSound.name.lowercase())
             put("graphics_quality", renderer.graphicsQuality.name.lowercase())
             put("fps", renderer.currentFps)
             put("voice_source", voiceAudio.voiceSource.name.lowercase())

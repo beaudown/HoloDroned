@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-HoloDroned MacBook MCP Server + Hybrid Voice Action Hub (Zero-Dependency Daemon Mode)
+HoloDroned v7 MacBook MCP Server + Proactive Companion Hub (Zero-Dependency Daemon Mode)
 - Live WebSocket bridge to Galaxy Z Fold 8 (ws://0.0.0.0:8765) using stdlib asyncio RFC 6455
-- Direct MacBook Voice Actions (apps, volume, media, dark mode, notes, web search, system status)
-- Hybrid AI routing (fast-path intent engine + Local LM Studio/Ollama + Gemini API via stdlib urllib)
-- Live 5s MacBook telemetry push for Fold 8 Desk & MacBook Companion
+- Built-in HTTP Webhook (POST /notify) & Health Check (GET /health) on port 8765
+- Rolling 12-turn conversation memory + automatic HoloDroned_Notes.md context injection
+- Proactive MacBook low-battery (<15%) 3D alert + One-Command Deep Work macro
+- Direct MacBook Voice Actions + v7 3D Stage Themes, 3D Die/Coin Roll, & Ambient Soundscapes
 """
 
 import asyncio
@@ -51,7 +52,7 @@ SYSTEM_PROMPT = (
     "- gesture (string): one of wave, giggle, cheer, offer, appear, listen, think, nap\n"
     "- emotion (string): one of neutral, happy, curious, excited, calm, surprised\n"
     "- mac_action (optional object or null): {\"name\": \"open_app|volume|media|dark_mode|quick_note|web_search|mac_status\", \"arg\": \"...\"}\n"
-    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|spawn_lantern|toss_prop|set_quality\", \"value\": \"...\"}"
+    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
 )
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -60,10 +61,13 @@ _bridge_loop: Optional[asyncio.AbstractEventLoop] = None
 _active_ws: Optional["_StdlibWebSocket"] = None
 _pending: dict[str, asyncio.Future] = {}
 _last_state: dict[str, Any] = {}
+_chat_history: list[dict[str, str]] = []
+_MAX_HISTORY_TURNS = 12
+_low_batt_notified: bool = False
 
 
 # ---------------------------------------------------------------------------
-# Zero-Dependency RFC 6455 Asyncio WebSocket Server (OkHttp-Compatible)
+# Zero-Dependency RFC 6455 Asyncio WebSocket + HTTP Webhook Server
 # ---------------------------------------------------------------------------
 
 class _StdlibWebSocket:
@@ -142,6 +146,38 @@ class _StdlibWebSocket:
             pass
 
 
+async def _send_http_json(writer: asyncio.StreamWriter, status: str, payload: dict[str, Any]) -> None:
+    body = json.dumps(payload).encode("utf-8")
+    resp = (
+        f"HTTP/1.1 {status}\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii") + body
+    writer.write(resp)
+    await writer.drain()
+    writer.close()
+
+
+async def _deliver_notification(data: dict[str, Any]) -> dict[str, Any]:
+    if _active_ws is None or _active_ws.closed:
+        return {"ok": True, "delivered": False, "reason": "No Fold 8 connected"}
+    if data.get("toss_orb"):
+        await _active_ws.send(json.dumps({"cmd": "toss_prop", "vx": 0.05, "vz": 0.05}))
+    if data.get("spawn_lantern"):
+        await _active_ws.send(json.dumps({"cmd": "spawn_lantern"}))
+    await _active_ws.send(json.dumps({
+        "cmd": "speak_reply",
+        "reply": str(data.get("reply", data.get("title", "Notification received."))),
+        "gesture": str(data.get("gesture", "cheer")),
+        "emotion": str(data.get("emotion", "excited")),
+        "action_title": str(data.get("title", "Webhook Alert")),
+        "action_detail": str(data.get("detail", "")),
+        "action_ok": bool(data.get("ok", True)),
+    }))
+    return {"ok": True, "delivered": True}
+
+
 async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         raw_req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
@@ -149,17 +185,47 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
         writer.close()
         return
 
+    lines = raw_req.decode("latin-1", errors="ignore").split("\r\n")
+    req_line = lines[0] if lines else ""
+    parts = req_line.split(" ")
+    method = parts[0].upper() if len(parts) >= 1 else "GET"
+    path = parts[1].split("?")[0] if len(parts) >= 2 else "/"
+
     headers: dict[str, str] = {}
-    for line in raw_req.decode("latin-1", errors="ignore").split("\r\n")[1:]:
+    for line in lines[1:]:
         if ":" in line:
             k, v = line.split(":", 1)
             headers[k.strip().lower()] = v.strip()
 
     ws_key = headers.get("sec-websocket-key")
     if not ws_key:
-        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 26\r\n\r\nHoloDroned WS Bridge Ready")
-        await writer.drain()
-        writer.close()
+        if method == "POST" and path == "/notify":
+            content_len = int(headers.get("content-length", "0") or "0")
+            body_bytes = await reader.readexactly(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+            except Exception:
+                await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": "Invalid JSON"})
+                return
+            result = await _deliver_notification(data if isinstance(data, dict) else {})
+            await _send_http_json(writer, "200 OK", result)
+            return
+
+        if method == "GET" and path == "/health":
+            telem = await asyncio.to_thread(_get_mac_telemetry)
+            await _send_http_json(writer, "200 OK", {
+                "ok": True,
+                "version": "v7",
+                "fold_connected": _active_ws is not None and not _active_ws.closed,
+                "history_turns": len(_chat_history) // 2,
+                "telemetry": telem,
+            })
+            return
+
+        await _send_http_json(writer, "200 OK", {
+            "service": "HoloDroned v7 WS & Webhook Bridge",
+            "endpoints": ["ws://host:8765", "GET /health", "POST /notify"],
+        })
         return
 
     accept = base64.b64encode(hashlib.sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()).decode("ascii")
@@ -180,8 +246,20 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
 
 
 # ---------------------------------------------------------------------------
-# MacBook System Actions & Live Telemetry
+# MacBook System Actions, Notes Context & Live Telemetry
 # ---------------------------------------------------------------------------
+
+def _recent_notes_context(max_lines: int = 5) -> str:
+    try:
+        if not NOTES_FILE.exists():
+            return ""
+        lines = [ln.strip() for ln in NOTES_FILE.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        return "\nRecent user notes:\n" + "\n".join(lines[-max_lines:])
+    except Exception:
+        return ""
+
 
 def _run_osascript(script: str, timeout: float = 4.0) -> tuple[bool, str]:
     try:
@@ -364,9 +442,90 @@ def _execute_mac_action(name: str, arg: str = "") -> dict[str, Any]:
 
 
 def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
-    """Instant (<150ms) deterministic voice action router for reliable MacBook & Fold 8 commands."""
+    """Instant (<150ms) deterministic voice action router for MacBook & Fold 8 commands."""
     raw = text.strip()
     low = raw.lower()
+
+    if re.search(r"\b(clear memory|forget our chat|reset memory)\b", low):
+        _chat_history.clear()
+        return {
+            "reply": "Fresh slate! I cleared our conversation memory.",
+            "gesture": "wave",
+            "emotion": "calm",
+            "action_title": "Memory Cleared",
+            "action_detail": "Conversation history reset",
+        }
+
+    if re.search(r"\b(deep work|focus macro|start deep work|focus session)\b", low):
+        _run_osascript("set volume output volume 20")
+        return {
+            "holo_action": {"cmd": "start_focus_macro"},
+            "reply": "Starting deep work mode: 25-minute timer, cozy lighting, and calm focus audio.",
+            "gesture": "offer",
+            "emotion": "calm",
+            "action_title": "Deep Work Active",
+            "action_detail": "25m Focus + Night Light + Mac vol 20%",
+        }
+
+    theme_map = {
+        "cyber dock": ("cyber_dock", "Cyber Dock"),
+        "zen garden": ("zen_garden", "Zen Garden"),
+        "cozy lamp": ("cozy_lamp", "Cozy Lamp"),
+        "starfield": ("starfield", "Starfield"),
+        "space": ("starfield", "Starfield"),
+    }
+    for phrase, (theme_id, label) in theme_map.items():
+        if re.search(rf"\b{re.escape(phrase)}\b", low):
+            return {
+                "holo_action": {"cmd": "set_theme", "theme": theme_id},
+                "reply": f"Switching the stage to {label}.",
+                "gesture": "offer",
+                "emotion": "happy",
+                "action_title": f"Theme → {label}",
+                "action_detail": "3D lighting & skybox updated",
+            }
+
+    if re.search(r"\b(flip a coin|coin flip|heads or tails)\b", low):
+        return {
+            "holo_action": {"cmd": "roll_die", "sides": 2},
+            "reply": "Flipping a holographic coin!",
+            "gesture": "cheer",
+            "emotion": "excited",
+            "action_title": "Holo-Coin Flip",
+            "action_detail": "Tossing 3D coin on stage",
+        }
+    m_die = re.search(r"\b(roll\s+(?:a\s+)?(?:d(\d+)|die|dice))\b", low)
+    if m_die:
+        sides = int(m_die.group(2)) if m_die.group(2) else 6
+        sides = max(2, min(100, sides))
+        return {
+            "holo_action": {"cmd": "roll_die", "sides": sides},
+            "reply": f"Rolling a d{sides} across the stage!",
+            "gesture": "cheer",
+            "emotion": "excited",
+            "action_title": f"Rolling d{sides}",
+            "action_detail": "3D Holo-Die launched",
+        }
+
+    ambient_map = {
+        "soft rain": ("rain", "Soft Rain"),
+        "rain sound": ("rain", "Soft Rain"),
+        "warm hearth": ("warm_hum", "Warm Hearth"),
+        "fireplace": ("warm_hum", "Warm Hearth"),
+        "focus drone": ("lofi_drone", "Focus Drone"),
+        "ambient off": ("off", "Off"),
+        "stop ambient": ("off", "Off"),
+    }
+    for phrase, (amb_id, label) in ambient_map.items():
+        if re.search(rf"\b{re.escape(phrase)}\b", low):
+            return {
+                "holo_action": {"cmd": "set_ambient", "sound": amb_id},
+                "reply": f"Setting ambient audio to {label}.",
+                "gesture": "offer",
+                "emotion": "calm",
+                "action_title": f"Ambient → {label}",
+                "action_detail": "Procedural soundscape updated",
+            }
 
     if re.search(r"\b(mute)\b", low) and "unmute" not in low:
         return {"mac_action": ("volume", "mute")}
@@ -520,30 +679,42 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
             "action_ok": True,
         }
 
+    notes_ctx = await asyncio.to_thread(_recent_notes_context, 5)
+    sys_prompt = SYSTEM_PROMPT + notes_ctx
+    recent_msgs = _chat_history[-(2 * _MAX_HISTORY_TURNS):]
+
     try:
         if backend == "gemini_api" and GEMINI_API_KEY:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+            transcript_ctx = "\n".join(
+                f"{'User' if m['role'] == 'user' else 'Assistant'}: {m['content']}" for m in recent_msgs
+            )
+            prompt = f"{sys_prompt}\n{transcript_ctx}\nUser: {user_text}" if transcript_ctx else f"{sys_prompt}\nUser: {user_text}"
             body = {
-                "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\nUser: {user_text}"}]}],
+                "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"responseMimeType": "application/json"},
             }
             resp_json = await asyncio.to_thread(_http_post_json, url, body, 20.0)
             raw = resp_json["candidates"][0]["content"]["parts"][0]["text"]
         else:
+            messages = [{"role": "system", "content": sys_prompt}] + recent_msgs + [{"role": "user", "content": user_text}]
             body = {
                 "model": LOCAL_LLM_MODEL,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": user_text},
-                ],
+                "messages": messages,
                 "temperature": 0.7,
             }
             resp_json = await asyncio.to_thread(_http_post_json, LOCAL_LLM_URL, body, 20.0)
             raw = resp_json["choices"][0]["message"]["content"]
 
         parsed = _extract_json_block(raw)
+        reply_text = str(parsed.get("reply", raw))
+        _chat_history.append({"role": "user", "content": user_text})
+        _chat_history.append({"role": "assistant", "content": reply_text})
+        if len(_chat_history) > 2 * _MAX_HISTORY_TURNS:
+            del _chat_history[:-2 * _MAX_HISTORY_TURNS]
+
         out: dict[str, Any] = {
-            "reply": str(parsed.get("reply", raw)),
+            "reply": reply_text,
             "gesture": str(parsed.get("gesture", "wave")),
             "emotion": str(parsed.get("emotion", "happy")),
         }
@@ -566,10 +737,27 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
 
 
 async def _telemetry_pusher(websocket: _StdlibWebSocket) -> None:
+    global _low_batt_notified
     try:
         while not websocket.closed:
             telem = await asyncio.to_thread(_get_mac_telemetry)
             await websocket.send(json.dumps(telem))
+            batt = telem.get("battery_pct", -1)
+            charging = telem.get("charging", False)
+            if 0 <= batt <= 15 and not charging and not _low_batt_notified:
+                _low_batt_notified = True
+                await websocket.send(json.dumps({"cmd": "spawn_lantern"}))
+                await websocket.send(json.dumps({
+                    "cmd": "speak_reply",
+                    "reply": f"Heads up, your MacBook battery is at {batt} percent.",
+                    "gesture": "wave",
+                    "emotion": "curious",
+                    "action_title": f"Low MacBook Battery ({batt}%)",
+                    "action_detail": "Plug in charger soon",
+                    "action_ok": False,
+                }))
+            elif charging or batt >= 20:
+                _low_batt_notified = False
             await asyncio.sleep(5.0)
     except Exception:
         pass
@@ -645,7 +833,7 @@ def _call_bridge(payload: dict[str, Any]) -> dict[str, Any]:
 
 @mcp.tool()
 def get_stage_state() -> dict[str, Any]:
-    """Return active actor, .glb clip list, stage mode, voice source, hinge angle, and viewer count."""
+    """Return active actor, .glb clip list, stage mode, theme, ambient sound, voice source, hinge angle, and viewer count."""
     return _call_bridge({"cmd": "get_state"})
 
 
@@ -659,6 +847,13 @@ def get_mac_status() -> dict[str, Any]:
 def run_mac_action(action: str, arg: str = "") -> dict[str, Any]:
     """Execute a safe MacBook action: open_app, volume (up/down/mute/unmute/0-100), media (play_pause/next/previous), dark_mode, quick_note, web_search, mac_status."""
     return _execute_mac_action(action, arg)
+
+
+@mcp.tool()
+def clear_memory() -> dict[str, Any]:
+    """Clear the rolling HoloDroned conversation memory."""
+    _chat_history.clear()
+    return {"ok": True, "history_turns": 0}
 
 
 @mcp.tool()
@@ -689,6 +884,30 @@ def set_dance(style: str = "bounce", bpm: float = 108.0) -> dict[str, Any]:
 def set_mode(mode: str = "companion") -> dict[str, Any]:
     """Switch HoloDroned mode: companion, real_object, focus, or model_viewer."""
     return _call_bridge({"cmd": "set_mode", "mode": mode})
+
+
+@mcp.tool()
+def set_theme(theme: str = "cyber_dock") -> dict[str, Any]:
+    """Switch 3D stage theme: cyber_dock, zen_garden, cozy_lamp, or starfield."""
+    return _call_bridge({"cmd": "set_theme", "theme": theme})
+
+
+@mcp.tool()
+def set_ambient(sound: str = "off") -> dict[str, Any]:
+    """Set procedural ambient soundscape: off, rain, warm_hum, or lofi_drone."""
+    return _call_bridge({"cmd": "set_ambient", "sound": sound})
+
+
+@mcp.tool()
+def start_focus_macro() -> dict[str, Any]:
+    """Start Deep Work focus macro on Fold 8 (Focus mode + Night Light + 25m timer + Focus Drone)."""
+    return _call_bridge({"cmd": "start_focus_macro"})
+
+
+@mcp.tool()
+def roll_die(sides: int = 6) -> dict[str, Any]:
+    """Roll an interactive bouncing 3D Holo-Die (e.g. 6, 20, or 2 for coin flip) on the Fold 8."""
+    return _call_bridge({"cmd": "roll_die", "sides": sides})
 
 
 @mcp.tool()
@@ -744,7 +963,7 @@ def _start_ws_thread() -> None:
 if __name__ == "__main__":
     import sys
     if "--daemon" in sys.argv:
-        print(f"HoloDroned WS/AI bridge listening on ws://{WS_HOST}:{WS_PORT} (Tailscale: ws://100.80.216.88:{WS_PORT})", flush=True)
+        print(f"HoloDroned v7 WS/Webhook/AI bridge listening on ws://{WS_HOST}:{WS_PORT} (Tailscale: ws://100.80.216.88:{WS_PORT})", flush=True)
         _start_ws_thread()
     else:
         threading.Thread(target=_start_ws_thread, daemon=True).start()

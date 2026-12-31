@@ -63,6 +63,13 @@ enum class GraphicsQuality(val label: String) {
     ULTRA("Ultra")
 }
 
+enum class StageTheme(val label: String) {
+    CYBER_DOCK("Cyber Dock"),
+    ZEN_GARDEN("Zen Garden"),
+    COZY_LAMP("Cozy Lamp"),
+    STARFIELD("Starfield")
+}
+
 enum class VoicePhase {
     IDLE,
     LISTENING,
@@ -83,6 +90,23 @@ data class HoloOrb(
     var vy: Float,
     var vz: Float,
     var age: Float = 0f
+)
+
+data class HoloDie(
+    val entity: Int,
+    val sides: Int,
+    val resultText: String,
+    val onSettled: (String) -> Unit,
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var rx: Float = 0f,
+    var ry: Float = 0f,
+    var age: Float = 0f,
+    var reported: Boolean = false
 )
 
 private data class AmbientMote(
@@ -142,8 +166,10 @@ class HoloRenderer(
     val viewerTracker = ViewerTracker()
     private val eyeBlender = EyeBlender()
     val brain = Brain()
+    private val partnerBrain = Brain(seed = 42L)
 
     @Volatile var stageMode: StageMode = StageMode.COMPANION
+    @Volatile var stageTheme: StageTheme = StageTheme.CYBER_DOCK; private set
     @Volatile var graphicsQuality: GraphicsQuality = GraphicsQuality.BALANCED; private set
     @Volatile var currentFps: Int = 60; private set
     @Volatile var trackingSource: TrackingSource = TrackingSource.CAMERA
@@ -179,6 +205,7 @@ class HoloRenderer(
 
     private val lanterns = mutableListOf<Lantern>()
     private val holoOrbs = mutableListOf<HoloOrb>()
+    private val holoDice = mutableListOf<HoloDie>()
     private val ambientMotes = mutableListOf<AmbientMote>()
     private val weatherDrops = mutableListOf<WeatherDrop>()
     private val speedStreaks = mutableListOf<SpeedStreak>()
@@ -257,6 +284,76 @@ class HoloRenderer(
     fun setGraphicsQuality(quality: GraphicsQuality) {
         graphicsQuality = quality
         qualityDirty = true
+    }
+
+    fun setStageTheme(theme: StageTheme) {
+        stageTheme = theme
+        val lm = engine.lightManager
+        val keyI = lm.getInstance(keyLightEntity)
+        val rimI = lm.getInstance(rimLightEntity)
+        val fillI = lm.getInstance(fillLightEntity)
+        when (theme) {
+            StageTheme.CYBER_DOCK -> {
+                renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.015, 0.020, 0.042, 1.0) }
+                if (keyI != 0) lm.setColor(keyI, 1.0f, 0.96f, 0.90f)
+                if (rimI != 0) lm.setColor(rimI, 0.35f, 0.78f, 1.0f)
+                if (fillI != 0) lm.setColor(fillI, 0.72f, 0.45f, 1.0f)
+                ringOuterMat?.setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f)
+            }
+            StageTheme.ZEN_GARDEN -> {
+                renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.012, 0.032, 0.024, 1.0) }
+                if (keyI != 0) lm.setColor(keyI, 0.95f, 1.0f, 0.88f)
+                if (rimI != 0) lm.setColor(rimI, 0.30f, 0.95f, 0.62f)
+                if (fillI != 0) lm.setColor(fillI, 0.55f, 0.85f, 0.45f)
+                ringOuterMat?.setParameter("emissiveColor", 0.22f, 0.88f, 0.55f, 1.7f)
+            }
+            StageTheme.COZY_LAMP -> {
+                renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.035, 0.022, 0.014, 1.0) }
+                if (keyI != 0) lm.setColor(keyI, 1.0f, 0.84f, 0.62f)
+                if (rimI != 0) lm.setColor(rimI, 1.0f, 0.62f, 0.28f)
+                if (fillI != 0) lm.setColor(fillI, 0.95f, 0.52f, 0.30f)
+                ringOuterMat?.setParameter("emissiveColor", 1.0f, 0.68f, 0.28f, 1.8f)
+            }
+            StageTheme.STARFIELD -> {
+                renderer.clearOptions = renderer.clearOptions.apply { clear = true; clearColor = doubleArrayOf(0.008, 0.008, 0.022, 1.0) }
+                if (keyI != 0) lm.setColor(keyI, 0.88f, 0.90f, 1.0f)
+                if (rimI != 0) lm.setColor(rimI, 0.68f, 0.45f, 1.0f)
+                if (fillI != 0) lm.setColor(fillI, 0.45f, 0.72f, 1.0f)
+                ringOuterMat?.setParameter("emissiveColor", 0.70f, 0.46f, 1.0f, 2.0f)
+            }
+        }
+        causticFlash = 0.7f
+    }
+
+    fun activeAnimationNames(): List<String> = activeActor.animationNames()
+
+    fun playActiveClip(clip: String): Boolean = activeActor.playAnimation(clip, loop = true)
+
+    fun rollHoloDie(sides: Int = 6, onSettled: (String) -> Unit = {}) {
+        if (holoDice.size >= 3 || clayMaterial == null) return
+        val s = sides.coerceIn(2, 100)
+        val rollVal = ((System.nanoTime() and 0x7FFFFFFFL) % s).toInt() + 1
+        val resultText = if (s == 2) {
+            if (rollVal == 1) "Coin Flip: Heads!" else "Coin Flip: Tails!"
+        } else {
+            "Rolled d$s: $rollVal"
+        }
+        val mi = clayMaterial.createInstance().apply {
+            setParameter("baseColor", 0.98f, 0.78f, 0.24f, 1f)
+            setParameter("roughness", 0.14f)
+            setParameter("metallic", 0.35f)
+            setParameter("emissiveColor", 0.98f, 0.66f, 0.18f, 3.2f)
+        }
+        val e = if (s == 2) meshFactory.createCylinderEntity(mi, castShadows = true, receiveShadows = false)
+        else meshFactory.createRoundedBoxEntity(mi, castShadows = true, receiveShadows = false)
+        scene.addEntity(e)
+        val dir = if (holoDice.size % 2 == 0) 1f else -1f
+        holoDice += HoloDie(e, s, resultText, onSettled, 0f, 0.056f, 0.030f, 0.055f * dir, 0.18f, 0.045f)
+        val tSec = System.nanoTime() / 1e9
+        brain.trigger(Act.CHEER, tSec)
+        brain.setEmotion(Emotion.EXCITED, tSec, 4.0)
+        voiceAudio.playChirp(1.35f)
+        causticFlash = 0.9f
     }
 
     private fun configureView(view: View, camera: Camera, quality: GraphicsQuality) {
@@ -791,7 +888,12 @@ class HoloRenderer(
 
         val mainOffsetX = if (duetEnabled) -0.46f else 0f
         activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0.50f)
-        partnerActor?.applyPose(pose, 1f, brain.facing, dt, 0.46f, 0.52f)
+        partnerActor?.let { partner ->
+            val pLook = LookTarget((lookTarget.yaw - 0.18f).coerceIn(-Brain.MAX_YAW, Brain.MAX_YAW), lookTarget.pitch)
+            val pPose = partnerBrain.step(tSec, dt, pLook, danceStyle, beat, 0f, voiceAudio.listenAmplitude * 0.6f)
+            if (turntableEnabled) pPose.spin += turntableAngle
+            partner.applyPose(pPose, 1f, partnerBrain.facing, dt, 0.46f, 0.52f)
+        }
 
         stepHolographicStage(dt, voicePhase, audioEnergy)
         stepListenSpectrum(voicePhase, audioEnergy)
@@ -800,6 +902,7 @@ class HoloRenderer(
         stepHeadlights()
         stepLanterns(dt)
         stepHoloOrbs(dt)
+        stepHoloDice(dt)
 
         val sc = swapChain ?: return
         if (!renderer.beginFrame(sc, frameTimeNanos)) return
@@ -1034,6 +1137,55 @@ class HoloRenderer(
         }
     }
 
+    private fun stepHoloDice(dt: Float) {
+        val tm = engine.transformManager
+        val iter = holoDice.iterator()
+        while (iter.hasNext()) {
+            val d = iter.next()
+            d.age += dt
+            d.vy -= 0.64f * dt
+            d.x += d.vx * dt
+            d.y += d.vy * dt
+            d.z += d.vz * dt
+            if (d.y < 0.011f) {
+                d.y = 0.011f
+                if (abs(d.vy) > 0.03f) {
+                    d.vy = -d.vy * 0.62f
+                    d.vx *= 0.84f
+                    d.vz *= 0.84f
+                    triggerKnockHaptic(false)
+                } else {
+                    d.vy = 0f; d.vx *= 0.80f; d.vz *= 0.80f
+                    if (!d.reported) {
+                        d.reported = true
+                        d.onSettled(d.resultText)
+                    }
+                }
+            }
+            if (d.x > 0.09f) { d.x = 0.09f; d.vx = -abs(d.vx) * 0.78f }
+            if (d.x < -0.09f) { d.x = -0.09f; d.vx = abs(d.vx) * 0.78f }
+            if (d.z > 0.11f) { d.z = 0.11f; d.vz = -abs(d.vz) * 0.78f }
+            if (d.z < -0.015f) { d.z = -0.015f; d.vz = abs(d.vz) * 0.78f }
+            val spinRate = if (d.reported) 0f else 420f
+            d.rx += spinRate * dt
+            d.ry += spinRate * 0.72f * dt
+            val fade = if (d.age > 6.5f) (1f - (d.age - 6.5f)).coerceIn(0.01f, 1f) else 1f
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, d.x, d.y, d.z)
+            Matrix.rotateM(tempMat, 0, d.rx, 1f, 0f, 0f)
+            Matrix.rotateM(tempMat, 0, d.ry, 0f, 1f, 0f)
+            if (d.sides == 2) Matrix.scaleM(tempMat, 0, 0.016f * fade, 0.003f * fade, 0.016f * fade)
+            else Matrix.scaleM(tempMat, 0, 0.015f * fade, 0.015f * fade, 0.015f * fade)
+            tm.setTransform(tm.getInstance(d.entity), tempMat)
+            if (d.age >= 7.5f) {
+                scene.removeEntities(intArrayOf(d.entity))
+                engine.destroyEntity(d.entity)
+                EntityManager.get().destroy(d.entity)
+                iter.remove()
+            }
+        }
+    }
+
     private fun stepWeather(dt: Float) {
         val intensity = weatherIntensity.coerceIn(0f, 1f)
         if (intensity <= 0.01f) {
@@ -1173,6 +1325,12 @@ class HoloRenderer(
             EntityManager.get().destroy(it.entity)
         }
         holoOrbs.clear()
+        holoDice.forEach {
+            scene.removeEntities(intArrayOf(it.entity))
+            engine.destroyEntity(it.entity)
+            EntityManager.get().destroy(it.entity)
+        }
+        holoDice.clear()
         ambientMotes.forEach {
             scene.removeEntities(intArrayOf(it.entity))
             engine.destroyEntity(it.entity)

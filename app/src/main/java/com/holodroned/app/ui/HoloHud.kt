@@ -86,6 +86,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.holodroned.app.audio.AiBackend
+import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceSource
 import com.holodroned.app.bridge.ActionFeedback
 import com.holodroned.app.bridge.MacTelemetry
@@ -97,6 +98,7 @@ import com.holodroned.app.fold.HingeState
 import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.StageMode
+import com.holodroned.app.render.StageTheme
 import com.holodroned.app.render.TravelDirection
 import com.holodroned.app.render.VoicePhase
 import java.text.SimpleDateFormat
@@ -135,6 +137,9 @@ fun HoloHud(
     hinge: HingeState,
     activeMode: StageMode,
     activeCast: CastMember,
+    stageTheme: StageTheme,
+    ambientSound: AmbientSound,
+    modelClips: List<String>,
     graphicsQuality: GraphicsQuality,
     liveFps: Int,
     savedWsUrl: String,
@@ -164,6 +169,10 @@ fun HoloHud(
     trackingSource: TrackingSource,
     onSelectMode: (StageMode) -> Unit,
     onSelectCast: (CastMember) -> Unit,
+    onSelectTheme: (StageTheme) -> Unit,
+    onSelectAmbient: (AmbientSound) -> Unit,
+    onPlayClip: (String) -> Unit,
+    onRollDie: () -> Unit,
     onSelectQuality: (GraphicsQuality) -> Unit,
     onToggleDuet: (Boolean) -> Unit,
     onToggleTurntable: (Boolean) -> Unit,
@@ -567,6 +576,21 @@ fun HoloHud(
                             }
                             ToggleRow("Duet Mode (2 Characters)", duetEnabled, onToggleDuet)
                             ToggleRow("Turntable Showcase Spin", turntableEnabled, onToggleTurntable)
+                            if (activeMode == StageMode.MODEL_VIEWER && modelClips.isNotEmpty()) {
+                                Text("Embedded Model Animations", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                Row(
+                                    Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    modelClips.forEach { clip ->
+                                        FilterChip(
+                                            selected = false,
+                                            onClick = { onPlayClip(clip) },
+                                            label = { Text(clip) }
+                                        )
+                                    }
+                                }
+                            }
                             Button(
                                 onClick = { showDrawer = false; onPickGlb() },
                                 shape = RoundedCornerShape(12.dp),
@@ -608,6 +632,34 @@ fun HoloHud(
                                             )
                                         }
                                     }
+                                }
+                            }
+
+                            Text("3D Stage Theme", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                StageTheme.entries.forEach { th ->
+                                    FilterChip(
+                                        selected = th == stageTheme,
+                                        onClick = { onSelectTheme(th) },
+                                        label = { Text(th.label) }
+                                    )
+                                }
+                            }
+
+                            Text("Ambient Soundscape", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AmbientSound.entries.forEach { amb ->
+                                    FilterChip(
+                                        selected = amb == ambientSound,
+                                        onClick = { onSelectAmbient(amb) },
+                                        label = { Text(amb.label) }
+                                    )
                                 }
                             }
 
@@ -660,6 +712,14 @@ fun HoloHud(
                                     Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(5.dp))
                                     Text("Lantern")
+                                }
+                                Button(
+                                    onClick = onRollDie,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB45309)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Roll d6")
                                 }
                             }
                             ToggleRow("Night Light (Warm Dim Room)", nightLightEnabled, onToggleNightLight)
