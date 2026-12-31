@@ -17,6 +17,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 
@@ -32,10 +33,11 @@ enum class AiBackend(val label: String) {
 }
 
 /**
- * Unified sound & speech engine:
- * - Offline Tinyfolk-style procedural synth (chirp + lantern knock via AudioTrack)
- * - On-device Android SpeechRecognizer (with live partial transcripts + RMS) + TextToSpeech
- * - Real-time talk & live microphone RMS amplitude pulse for jaw/head/3D-spectrum reactivity
+ * Unified sound & conversational speech engine:
+ * - Offline Tinyfolk-style procedural synth (chirp + lantern/orb knock via AudioTrack)
+ * - On-device Android SpeechRecognizer (live partial transcripts + RMS) + TextToSpeech
+ * - Hands-Free continuous conversation loop (auto re-arms listening after speaking)
+ * - Syllable-cadence lip-sync amplitude envelope for natural jaw/head/gesture sync
  */
 class VoiceAudioEngine(
     private val context: Context,
@@ -45,11 +47,15 @@ class VoiceAudioEngine(
 ) {
     @Volatile var voiceSource: VoiceSource = VoiceSource.OFFLINE_CHIRPS
     @Volatile var aiBackend: AiBackend = AiBackend.LOCAL_LLM
+    @Volatile var handsFreeEnabled: Boolean = false
     @Volatile var talkAmplitude: Float = 0f; private set
     @Volatile var listenAmplitude: Float = 0f; private set
     @Volatile var isSpeaking: Boolean = false; private set
     @Volatile var isListeningNow: Boolean = false; private set
     @Volatile private var rawMicRms: Float = 0f
+    @Volatile private var speechStartSec: Double = 0.0
+    @Volatile private var speechCadenceHz: Double = 5.4
+    @Volatile private var consecutiveErrors: Int = 0
 
     private val synthExec = Executors.newSingleThreadExecutor()
     private val synthBusy = AtomicBoolean(false)
@@ -57,24 +63,53 @@ class VoiceAudioEngine(
     private var tts: TextToSpeech? = null
     private var recognizer: SpeechRecognizer? = null
 
+    private val rearmRunnable = Runnable {
+        if (handsFreeEnabled && !isSpeaking && !isListeningNow) {
+            startListening()
+        }
+    }
+
     init {
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale.US
+                tts?.setSpeechRate(1.04f)
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                    override fun onStart(utteranceId: String?) { isSpeaking = true }
-                    override fun onDone(utteranceId: String?) { isSpeaking = false; talkAmplitude = 0f }
+                    override fun onStart(utteranceId: String?) {
+                        isSpeaking = true
+                        speechStartSec = System.nanoTime() / 1e9
+                    }
+                    override fun onDone(utteranceId: String?) {
+                        isSpeaking = false
+                        talkAmplitude = 0f
+                        if (handsFreeEnabled) {
+                            mainHandler.removeCallbacks(rearmRunnable)
+                            mainHandler.postDelayed(rearmRunnable, 480L)
+                        }
+                    }
                     @Deprecated("Deprecated in Java")
-                    override fun onError(utteranceId: String?) { isSpeaking = false; talkAmplitude = 0f }
+                    override fun onError(utteranceId: String?) {
+                        isSpeaking = false
+                        talkAmplitude = 0f
+                    }
                 })
             }
         }
     }
 
     fun updateTalkPulse(tSec: Double) {
-        talkAmplitude = if (isSpeaking) {
-            (0.45f + 0.45f * sin(tSec * 19.0).toFloat() * sin(tSec * 7.3).toFloat()).coerceIn(0f, 1f)
-        } else 0f
+        if (isSpeaking) {
+            val elapsed = (tSec - speechStartSec).coerceAtLeast(0.0)
+            // Natural syllable-cadence envelope with micro-pauses between phrases
+            val syllable = abs(sin(elapsed * PI * speechCadenceHz))
+            val wordGroup = 0.55 + 0.45 * sin(elapsed * 3.1 + 0.6)
+            val pauseGate = if (sin(elapsed * 1.9) > -0.78) 1.0 else 0.12
+            val target = (syllable * wordGroup * pauseGate).toFloat().coerceIn(0.08f, 1f)
+            talkAmplitude += (target - talkAmplitude) * 0.38f
+        } else {
+            talkAmplitude *= 0.72f
+            if (talkAmplitude < 0.01f) talkAmplitude = 0f
+        }
 
         val targetMic = if (isListeningNow) rawMicRms else 0f
         val alpha = if (targetMic > listenAmplitude) 0.42f else 0.18f
@@ -85,14 +120,20 @@ class VoiceAudioEngine(
     fun speak(text: String) {
         if (voiceSource == VoiceSource.OFFLINE_CHIRPS) {
             playChirp(1.15f)
+            if (handsFreeEnabled) {
+                mainHandler.removeCallbacks(rearmRunnable)
+                mainHandler.postDelayed(rearmRunnable, 700L)
+            }
             return
         }
+        // Estimate syllable cadence from average word length
+        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val avgLen = if (words.isEmpty()) 4.5 else words.map { it.length }.average()
+        speechCadenceHz = (4.6 + (6.0 - avgLen.coerceIn(3.0, 8.0)) * 0.35).coerceIn(4.2, 6.4)
+        speechStartSec = System.nanoTime() / 1e9
         tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "holo_${System.nanoTime()}")
     }
 
-    /**
-     * Tinyfolk-style upward phase-modulated chirp (zero audio files, non-stacking).
-     */
     fun playChirp(pitchScale: Float = 1.0f) {
         if (!synthBusy.compareAndSet(false, true)) return
         synthExec.execute {
@@ -118,9 +159,6 @@ class VoiceAudioEngine(
         }
     }
 
-    /**
-     * Subtle lantern glass-knock transient.
-     */
     fun playKnock(strength: Float = 0.7f) {
         if (!synthBusy.compareAndSet(false, true)) return
         synthExec.execute {
@@ -169,6 +207,7 @@ class VoiceAudioEngine(
 
     fun startListening() {
         mainHandler.post {
+            mainHandler.removeCallbacks(rearmRunnable)
             if (!SpeechRecognizer.isRecognitionAvailable(context)) return@post
             if (isListeningNow) {
                 stopListening()
@@ -187,7 +226,9 @@ class VoiceAudioEngine(
                         isListeningNow = true
                         onListeningChanged(true)
                     }
-                    override fun onBeginningOfSpeech() = Unit
+                    override fun onBeginningOfSpeech() {
+                        consecutiveErrors = 0
+                    }
                     override fun onRmsChanged(rmsdB: Float) {
                         rawMicRms = ((rmsdB + 2f) / 9f).coerceIn(0.06f, 1f)
                     }
@@ -202,10 +243,17 @@ class VoiceAudioEngine(
                         rawMicRms = 0f
                         onPartialTranscript("")
                         onListeningChanged(false)
+                        if (handsFreeEnabled && consecutiveErrors < 3 &&
+                            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
+                        ) {
+                            consecutiveErrors++
+                            mainHandler.postDelayed(rearmRunnable, 900L)
+                        }
                     }
                     override fun onResults(results: Bundle?) {
                         isListeningNow = false
                         rawMicRms = 0f
+                        consecutiveErrors = 0
                         onListeningChanged(false)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                         onPartialTranscript("")
@@ -228,6 +276,8 @@ class VoiceAudioEngine(
 
     fun stopListening() {
         mainHandler.post {
+            mainHandler.removeCallbacks(rearmRunnable)
+            consecutiveErrors = 0
             runCatching { recognizer?.stopListening() }
             runCatching { recognizer?.cancel() }
             isListeningNow = false
@@ -238,6 +288,7 @@ class VoiceAudioEngine(
     }
 
     fun destroy() {
+        mainHandler.removeCallbacks(rearmRunnable)
         mainHandler.post { recognizer?.destroy(); recognizer = null }
         tts?.shutdown(); tts = null
         synthExec.shutdown()
