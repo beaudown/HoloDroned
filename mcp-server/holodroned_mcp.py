@@ -14,15 +14,43 @@ import datetime
 import hashlib
 import json
 import os
+import platform
 import re
+import socket
 import struct
 import subprocess
 import threading
 import urllib.parse
 import urllib.request
 import uuid
+import webbrowser
 from pathlib import Path
 from typing import Any, Optional
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+_OS_NAME = platform.system()
+
+
+def _load_dotenv() -> None:
+    """Load optional .env file next to this script (zero external dependencies)."""
+    env_path = _SCRIPT_DIR / ".env"
+    if not env_path.exists():
+        return
+    try:
+        for raw in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and k not in os.environ:
+                os.environ[k] = v
+    except Exception:
+        pass
+
+
+_load_dotenv()
 
 try:
     from mcp.server.fastmcp import FastMCP
@@ -43,7 +71,7 @@ LOCAL_LLM_URL = os.environ.get("LOCAL_LLM_URL", "http://127.0.0.1:11434/v1/chat/
 LOCAL_LLM_MODEL = os.environ.get("LOCAL_LLM_MODEL", "hermes-rabbit:4b")
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-NOTES_FILE = Path.home() / "Documents" / "HoloDroned_Notes.md"
+NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Documents" / "HoloDroned_Notes.md")))
 
 SYSTEM_PROMPT = (
     "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro. "
@@ -213,9 +241,15 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
 
         if method == "GET" and path == "/health":
             telem = await asyncio.to_thread(_get_mac_telemetry)
+            ips = await asyncio.to_thread(_detect_host_ips)
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v7",
+                "version": "v7.1-portable",
+                "platform": _OS_NAME,
+                "hostname": socket.gethostname(),
+                "tailscale_ip": ips.get("tailscale_ip", ""),
+                "lan_ip": ips.get("lan_ip", ""),
+                "port": WS_PORT,
                 "fold_connected": _active_ws is not None and not _active_ws.closed,
                 "history_turns": len(_chat_history) // 2,
                 "telemetry": telem,
@@ -275,54 +309,127 @@ def _run_osascript(script: str, timeout: float = 4.0) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def _get_mac_telemetry() -> dict[str, Any]:
-    battery_pct = -1
-    charging = False
-    try:
-        pm = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2.0).stdout
-        m = re.search(r"(\d+)%", pm)
-        if m:
-            battery_pct = int(m.group(1))
-        charging = ("AC Power" in pm) or ("charging;" in pm) or ("charged;" in pm)
-    except Exception:
-        pass
-
-    cpu_load = 0.0
-    try:
-        cpu_load = round(os.getloadavg()[0], 2)
-    except Exception:
-        pass
-
-    vol_pct = 50
-    muted = False
-    ok_v, out_v = _run_osascript(
-        'set v to get volume settings\nreturn (output volume of v as string) & "," & (output muted of v as string)',
-        timeout=2.0,
-    )
-    if ok_v and "," in out_v:
-        parts = out_v.split(",")
+def _detect_host_ips() -> dict[str, str]:
+    """Auto-detect Tailscale IPv4 and local LAN IPv4 so this daemon is portable across machines."""
+    ts_ip = os.environ.get("HOLODRONED_PUBLIC_HOST", "").strip()
+    if not ts_ip:
         try:
-            vol_pct = int(parts[0].strip())
-            muted = parts[1].strip().lower() == "true"
+            res = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=2.0)
+            if res.returncode == 0:
+                for ln in res.stdout.splitlines():
+                    ln = ln.strip()
+                    if ln:
+                        ts_ip = ln
+                        break
         except Exception:
             pass
+    lan_ip = ""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        lan_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        try:
+            lan_ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            lan_ip = "127.0.0.1"
+    return {"tailscale_ip": ts_ip, "lan_ip": lan_ip}
 
-    front_app = ""
-    ok_a, out_a = _run_osascript(
-        'tell application "System Events" to get name of first application process whose frontmost is true',
-        timeout=2.0,
-    )
-    if ok_a:
-        front_app = out_a
+
+def _run_powershell(cmd: str, timeout: float = 4.0) -> tuple[bool, str]:
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", cmd],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        return res.returncode == 0, (res.stdout or res.stderr or "").strip()
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _get_mac_telemetry() -> dict[str, Any]:
+    """Cross-platform host telemetry (macOS, Windows, Linux)."""
+    battery_pct = -1
+    charging = True
+    cpu_load = 0.0
+    vol_pct = 50
+    muted = False
+    front_app = _OS_NAME
+
+    if _OS_NAME == "Darwin":
+        charging = False
+        try:
+            pm = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=2.0).stdout
+            m = re.search(r"(\d+)%", pm)
+            if m:
+                battery_pct = int(m.group(1))
+            charging = ("AC Power" in pm) or ("charging;" in pm) or ("charged;" in pm)
+        except Exception:
+            pass
+        try:
+            cpu_load = round(os.getloadavg()[0], 2)
+        except Exception:
+            pass
+        ok_v, out_v = _run_osascript(
+            'set v to get volume settings\nreturn (output volume of v as string) & "," & (output muted of v as string)',
+            timeout=2.0,
+        )
+        if ok_v and "," in out_v:
+            parts = out_v.split(",")
+            try:
+                vol_pct = int(parts[0].strip())
+                muted = parts[1].strip().lower() == "true"
+            except Exception:
+                pass
+        ok_a, out_a = _run_osascript(
+            'tell application "System Events" to get name of first application process whose frontmost is true',
+            timeout=2.0,
+        )
+        front_app = out_a if ok_a and out_a else "macOS"
+    elif _OS_NAME == "Windows":
+        front_app = socket.gethostname() or "Windows"
+        ok_cpu, out_cpu = _run_powershell("(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average", timeout=3.0)
+        if ok_cpu and out_cpu:
+            try:
+                cpu_load = round(float(out_cpu) / 100.0, 2)
+            except Exception:
+                pass
+        ok_b, out_b = _run_powershell("$b=Get-CimInstance Win32_Battery; if($b){''+$b.EstimatedChargeRemaining+','+$b.BatteryStatus}", timeout=3.0)
+        if ok_b and "," in out_b:
+            try:
+                bp, bs = out_b.split(",", 1)
+                battery_pct = int(bp.strip())
+                charging = bs.strip() in ("2", "6", "7", "8", "9")
+            except Exception:
+                pass
+    else:
+        front_app = socket.gethostname() or "Linux"
+        try:
+            cpu_load = round(os.getloadavg()[0], 2)
+        except Exception:
+            pass
+        for cap in Path("/sys/class/power_supply").glob("BAT*/capacity"):
+            try:
+                battery_pct = int(cap.read_text().strip())
+                st = (cap.parent / "status").read_text().strip().lower()
+                charging = st in ("charging", "full")
+                break
+            except Exception:
+                pass
 
     return {
         "type": "mac_telemetry",
+        "host_os": _OS_NAME,
+        "hostname": socket.gethostname(),
         "battery_pct": battery_pct,
         "charging": charging,
         "cpu_load": cpu_load,
         "volume_pct": vol_pct,
         "muted": muted,
-        "front_app": front_app or "macOS",
+        "front_app": front_app,
         "time": datetime.datetime.now().strftime("%I:%M %p").lstrip("0"),
     }
 
@@ -332,13 +439,19 @@ def _execute_mac_action(name: str, arg: str = "") -> dict[str, Any]:
     arg = (arg or "").strip()
 
     if name == "open_app" and arg:
-        res = subprocess.run(["open", "-a", arg], capture_output=True, text=True)
-        ok = res.returncode == 0
+        if _OS_NAME == "Darwin":
+            res = subprocess.run(["open", "-a", arg], capture_output=True, text=True)
+            ok, err = res.returncode == 0, res.stderr.strip()
+        elif _OS_NAME == "Windows":
+            ok, err = _run_powershell(f'Start-Process "{arg}"')
+        else:
+            res = subprocess.run(["xdg-open", arg], capture_output=True, text=True)
+            ok, err = res.returncode == 0, res.stderr.strip()
         return {
             "ok": ok,
             "title": f"Opened {arg}" if ok else f"Could not open {arg}",
-            "detail": f"Launched {arg} on MacBook" if ok else (res.stderr.strip() or "App not found"),
-            "reply": f"Opening {arg} on your MacBook now." if ok else f"I couldn't find an app named {arg} on your MacBook.",
+            "detail": f"Launched {arg} on {socket.gethostname()}" if ok else (err or "App not found"),
+            "reply": f"Opening {arg} now." if ok else f"I couldn't find an app named {arg}.",
             "gesture": "offer" if ok else "wave",
             "emotion": "happy" if ok else "curious",
         }
@@ -421,9 +534,11 @@ def _execute_mac_action(name: str, arg: str = "") -> dict[str, Any]:
 
     if name == "web_search" and arg:
         url = arg if arg.startswith("http") else f"https://www.google.com/search?q={urllib.parse.quote_plus(arg)}"
-        res = subprocess.run(["open", url], capture_output=True, text=True)
-        ok = res.returncode == 0
-        return {"ok": ok, "title": "Opened on MacBook", "detail": arg[:60], "reply": f"Pulled up {arg} on your MacBook.", "gesture": "offer", "emotion": "happy"}
+        if _OS_NAME == "Darwin":
+            ok = subprocess.run(["open", url], capture_output=True, text=True).returncode == 0
+        else:
+            ok = webbrowser.open(url)
+        return {"ok": ok, "title": "Opened Browser", "detail": arg[:60], "reply": f"Pulled up {arg} on your computer.", "gesture": "offer", "emotion": "happy"}
 
     if name == "mac_status":
         t = _get_mac_telemetry()
@@ -963,7 +1078,13 @@ def _start_ws_thread() -> None:
 if __name__ == "__main__":
     import sys
     if "--daemon" in sys.argv:
-        print(f"HoloDroned v7 WS/Webhook/AI bridge listening on ws://{WS_HOST}:{WS_PORT} (Tailscale: ws://100.80.216.88:{WS_PORT})", flush=True)
+        ips = _detect_host_ips()
+        ts = ips.get("tailscale_ip") or ips.get("lan_ip") or "localhost"
+        print(
+            f"HoloDroned v7.1 Portable WS/Webhook/AI bridge ({_OS_NAME}) listening on "
+            f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT})",
+            flush=True,
+        )
         _start_ws_thread()
     else:
         threading.Thread(target=_start_ws_thread, daemon=True).start()
