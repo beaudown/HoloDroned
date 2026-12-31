@@ -31,6 +31,7 @@ import com.holodroned.app.core.Act
 import com.holodroned.app.core.Brain
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.DisplayLayout
+import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.EyeBlender
 import com.holodroned.app.core.LookTarget
 import com.holodroned.app.core.OffAxis
@@ -72,6 +73,17 @@ enum class VoicePhase {
 enum class TravelDirection(val label: String) { LEFT("Left"), RIGHT("Right"), AWAY("Away"), TOWARD("Toward") }
 
 data class Lantern(val entity: Int, var x: Float, var y: Float, var z: Float, var vy: Float, var age: Float, val seed: Float, var knocked: Boolean = false)
+
+data class HoloOrb(
+    val entity: Int,
+    var x: Float,
+    var y: Float,
+    var z: Float,
+    var vx: Float,
+    var vy: Float,
+    var vz: Float,
+    var age: Float = 0f
+)
 
 private data class AmbientMote(
     val entity: Int,
@@ -158,6 +170,7 @@ class HoloRenderer(
     private var fpsAccumSec: Float = 0f
     private var lastTelemetrySec: Float = -1f
     private var lastVoicePhase: VoicePhase = VoicePhase.IDLE
+    private var causticFlash: Float = 0f
 
     var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM)
         private set
@@ -165,6 +178,7 @@ class HoloRenderer(
     private var activeAccentRgb: FloatArray = CastMember.PIM.accentRgb.copyOf()
 
     private val lanterns = mutableListOf<Lantern>()
+    private val holoOrbs = mutableListOf<HoloOrb>()
     private val ambientMotes = mutableListOf<AmbientMote>()
     private val weatherDrops = mutableListOf<WeatherDrop>()
     private val speedStreaks = mutableListOf<SpeedStreak>()
@@ -172,6 +186,8 @@ class HoloRenderer(
     private val listenEqBars = mutableListOf<Int>()
     private val listenPulseRings = mutableListOf<Int>()
     private var listenFxMat: MaterialInstance? = null
+    private var causticRingEntity: Int = 0
+    private var causticMat: MaterialInstance? = null
     private var weatherWasActive: Boolean = true
     private var streaksWereActive: Boolean = true
     private var headlightsWereActive: Boolean = true
@@ -309,8 +325,8 @@ class HoloRenderer(
 
         val deckMat = mat.createInstance().apply {
             setParameter("baseColor", 0.04f, 0.055f, 0.095f, 1f)
-            setParameter("roughness", 0.22f)
-            setParameter("metallic", 0.45f)
+            setParameter("roughness", 0.20f)
+            setParameter("metallic", 0.48f)
             setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
         val deckEntity = meshFactory.createBoxEntity(deckMat, castShadows = false, receiveShadows = true)
@@ -323,8 +339,8 @@ class HoloRenderer(
 
         val outerPedestalMat = mat.createInstance().apply {
             setParameter("baseColor", 0.09f, 0.12f, 0.19f, 1f)
-            setParameter("roughness", 0.18f)
-            setParameter("metallic", 0.72f)
+            setParameter("roughness", 0.16f)
+            setParameter("metallic", 0.74f)
             setParameter("emissiveColor", 0f, 0f, 0f, 0f)
         }
         val outerPedestal = meshFactory.createCylinderEntity(outerPedestalMat, castShadows = false, receiveShadows = true)
@@ -337,8 +353,8 @@ class HoloRenderer(
 
         val innerPedestalMat = mat.createInstance().apply {
             setParameter("baseColor", 0.11f, 0.15f, 0.24f, 1f)
-            setParameter("roughness", 0.14f)
-            setParameter("metallic", 0.65f)
+            setParameter("roughness", 0.12f)
+            setParameter("metallic", 0.68f)
             setParameter("emissiveColor", 0.01f, 0.06f, 0.10f, 0.35f)
         }
         val innerPedestal = meshFactory.createCylinderEntity(innerPedestalMat, castShadows = false, receiveShadows = true)
@@ -369,6 +385,17 @@ class HoloRenderer(
         scene.addEntity(ringOuterEntity)
         stageEntities += ringOuterEntity
 
+        // Reactive caustic floor reflection halo
+        causticMat = mat.createInstance().apply {
+            setParameter("baseColor", 0.22f, 0.85f, 1.0f, 1f)
+            setParameter("roughness", 0.1f)
+            setParameter("metallic", 0.0f)
+            setParameter("emissiveColor", 0.18f, 0.82f, 1.0f, 1.4f)
+        }
+        causticRingEntity = meshFactory.createTorusEntity(causticMat!!, castShadows = false, receiveShadows = false)
+        scene.addEntity(causticRingEntity)
+        stageEntities += causticRingEntity
+
         val moteMat = mat.createInstance().apply {
             setParameter("baseColor", 0.72f, 0.94f, 1.0f, 1f)
             setParameter("roughness", 0.2f)
@@ -390,7 +417,6 @@ class HoloRenderer(
     private fun setupDynamicEffects() {
         val mat = clayMaterial ?: return
 
-        // 16-bar 3D Circular Holographic Audio Spectrum Halo + 2 Expanding Sonar Pulse Rings
         listenFxMat = mat.createInstance().apply {
             setParameter("baseColor", 0.08f, 1.0f, 0.74f, 1f)
             setParameter("roughness", 0.12f)
@@ -408,7 +434,6 @@ class HoloRenderer(
             listenPulseRings += e
         }
 
-        // 36 pooled 3D holographic rain/snow streaks
         val weatherMat = mat.createInstance().apply {
             setParameter("baseColor", 0.72f, 0.90f, 1.0f, 1f)
             setParameter("roughness", 0.1f)
@@ -426,7 +451,6 @@ class HoloRenderer(
             weatherDrops += WeatherDrop(e, x, y, z, spd, len)
         }
 
-        // 12 pooled Real-Object road/motion parallax streaks
         val streakMat = mat.createInstance().apply {
             setParameter("baseColor", 0.28f, 0.88f, 1.0f, 1f)
             setParameter("roughness", 0.1f)
@@ -442,7 +466,6 @@ class HoloRenderer(
             speedStreaks += SpeedStreak(e, offset, lane, len)
         }
 
-        // Twin glowing headlight emitter beams
         val beamMat = mat.createInstance().apply {
             setParameter("baseColor", 1.0f, 0.96f, 0.82f, 1f)
             setParameter("roughness", 0.1f)
@@ -553,6 +576,7 @@ class HoloRenderer(
         activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member)
         updateStageAccentColor(member.accentRgb)
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
+        brain.setEmotion(Emotion.HAPPY, System.nanoTime() / 1e9, 4.0)
         voiceAudio.playChirp(member.voicePitch)
     }
 
@@ -585,6 +609,29 @@ class HoloRenderer(
         brain.trigger(Act.OFFER, System.nanoTime() / 1e9)
     }
 
+    /**
+     * Launch an interactive glowing 3D Holo-Orb with gravity, stage bounce, crease ricochet,
+     * and dynamic character gaze tracking.
+     */
+    fun tossHoloOrb(vx: Float = 0.05f, vz: Float = 0.04f) {
+        if (holoOrbs.size >= 5 || clayMaterial == null) return
+        val mi = clayMaterial.createInstance().apply {
+            setParameter("baseColor", 0.14f, 0.96f, 1.0f, 1f)
+            setParameter("roughness", 0.10f)
+            setParameter("metallic", 0.25f)
+            setParameter("emissiveColor", 0.10f, 0.92f, 1.0f, 3.8f)
+        }
+        val e = meshFactory.createSphereEntity(mi, castShadows = true, receiveShadows = false)
+        scene.addEntity(e)
+        val clampedVx = vx.coerceIn(-0.18f, 0.18f)
+        val clampedVz = vz.coerceIn(-0.14f, 0.16f)
+        holoOrbs += HoloOrb(e, 0f, 0.046f, 0.034f, clampedVx, 0.16f, clampedVz)
+        val tSec = System.nanoTime() / 1e9
+        brain.setEmotion(Emotion.EXCITED, tSec, 4.5)
+        voiceAudio.playChirp(1.42f)
+        causticFlash = 1.0f
+    }
+
     fun triggerKnockHaptic(heavy: Boolean = false) {
         vibrator.vibrate(VibrationEffect.createPredefined(if (heavy) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK))
         voiceAudio.playKnock(if (heavy) 0.9f else 0.5f)
@@ -592,9 +639,13 @@ class HoloRenderer(
 
     fun onStageTapped() {
         if (stageMode == StageMode.REAL_OBJECT && lowerTouchLockout) return
-        brain.trigger(Act.GIGGLE, System.nanoTime() / 1e9)
+        val tSec = System.nanoTime() / 1e9
+        brain.trigger(Act.GIGGLE, tSec)
+        brain.setEmotion(Emotion.HAPPY, tSec, 3.5)
         voiceAudio.playChirp(1.2f)
+        causticFlash = 0.8f
         lanterns.forEach { it.vy += 0.018f; it.knocked = false }
+        holoOrbs.forEach { it.vy += 0.12f }
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -606,6 +657,7 @@ class HoloRenderer(
         lastFrameNanos = frameTimeNanos
         stageTimeSec += dt
         val tSec = frameTimeNanos / 1e9
+        causticFlash = (causticFlash - dt * 1.8f).coerceAtLeast(0f)
 
         fpsFrameCount++
         fpsAccumSec += dt
@@ -656,14 +708,12 @@ class HoloRenderer(
             VoicePhase.IDLE -> 0f
         }
 
-        // Report voice telemetry to HUD at ~20 Hz while active (or once on IDLE transition)
         if (voicePhase != lastVoicePhase || (voicePhase != VoicePhase.IDLE && stageTimeSec - lastTelemetrySec >= 0.05f)) {
             lastVoicePhase = voicePhase
             lastTelemetrySec = stageTimeSec
             onVoiceTelemetry(voicePhase, audioEnergy)
         }
 
-        // Synchronize character eyes/core glow + stage lighting with active voice phase
         activeActor.setVoiceAura(voicePhase, audioEnergy)
         partnerActor?.setVoiceAura(voicePhase, audioEnergy)
 
@@ -685,7 +735,7 @@ class HoloRenderer(
                 }
                 else -> {
                     lm.setColor(glowInst, activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2])
-                    val pulse = 1.0f + 0.25f * sin(stageTimeSec * 2.4f) + audioEnergy * 0.95f
+                    val pulse = 1.0f + 0.25f * sin(stageTimeSec * 2.4f) + audioEnergy * 0.95f + causticFlash * 0.8f
                     lm.setIntensity(glowInst, (if (nightLightEnabled) 950f else 1450f) * pulse)
                 }
             }
@@ -718,11 +768,20 @@ class HoloRenderer(
         }
         val eye = eyeBlender.update(viewerTracker.primaryId, targetEye, tSec)
 
-        val lookEye = viewerTracker.attentionEye() ?: eye
-        val lookTarget = LookTarget(
-            yaw = atan2(lookEye.x, max(lookEye.z, 0.05f)),
-            pitch = atan2(lookEye.y - 0.05f, sqrt(lookEye.x * lookEye.x + lookEye.z * lookEye.z))
-        )
+        // Character dynamically tracks bouncing Holo-Orb if active, otherwise viewer's eyes
+        val activeOrb = holoOrbs.lastOrNull()
+        val lookTarget = if (activeOrb != null && voicePhase == VoicePhase.IDLE) {
+            LookTarget(
+                yaw = atan2(activeOrb.x, max(activeOrb.z + 0.04f, 0.04f)),
+                pitch = atan2(activeOrb.y - 0.042f, sqrt(activeOrb.x * activeOrb.x + (activeOrb.z + 0.04f) * (activeOrb.z + 0.04f)))
+            )
+        } else {
+            val lookEye = viewerTracker.attentionEye() ?: eye
+            LookTarget(
+                yaw = atan2(lookEye.x, max(lookEye.z, 0.05f)),
+                pitch = atan2(lookEye.y - 0.05f, sqrt(lookEye.x * lookEye.x + lookEye.z * lookEye.z))
+            )
+        }
 
         val beat = if (danceStyle != DanceStyle.NONE) { beatPhase += dt * (danceBpm / 60f); beatPhase } else null
         val pose = brain.step(tSec, dt, lookTarget, danceStyle, beat, voiceAudio.talkAmplitude, voiceAudio.listenAmplitude)
@@ -738,6 +797,7 @@ class HoloRenderer(
         stepSpeedStreaks(dt)
         stepHeadlights()
         stepLanterns(dt)
+        stepHoloOrbs(dt)
 
         val sc = swapChain ?: return
         if (!renderer.beginFrame(sc, frameTimeNanos)) return
@@ -777,7 +837,6 @@ class HoloRenderer(
         val isListening = voicePhase == VoicePhase.LISTENING
         val isThinking = voicePhase == VoicePhase.THINKING
 
-        // Synchronize plinth energy ring colors & bloom with voice phase
         ringInnerMat?.let { m ->
             when (voicePhase) {
                 VoicePhase.LISTENING -> {
@@ -790,7 +849,7 @@ class HoloRenderer(
                 }
                 else -> {
                     m.setParameter("baseColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 1f)
-                    m.setParameter("emissiveColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 2.6f + audioEnergy * 1.4f)
+                    m.setParameter("emissiveColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], 2.6f + audioEnergy * 1.4f + causticFlash * 1.5f)
                 }
             }
         }
@@ -806,12 +865,12 @@ class HoloRenderer(
                 }
                 else -> {
                     m.setParameter("baseColor", 0.30f, 0.62f, 1.0f, 1f)
-                    m.setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f)
+                    m.setParameter("emissiveColor", 0.25f, 0.58f, 1.0f, 1.7f + causticFlash * 1.2f)
                 }
             }
         }
 
-        val audioBoost = 1f + audioEnergy * (if (isListening) 0.18f else 0.11f)
+        val audioBoost = 1f + audioEnergy * (if (isListening) 0.18f else 0.11f) + causticFlash * 0.08f
         val innerSpin = if (isListening) 68f else if (isThinking) 48f else 26f
         val outerSpin = if (isListening) -44f else if (isThinking) -32f else -14f
 
@@ -830,6 +889,16 @@ class HoloRenderer(
             Matrix.rotateM(tempMat, 0, stageTimeSec * outerSpin, 0f, 1f, 0f)
             Matrix.scaleM(tempMat, 0, s, 0.04f, s)
             tm.setTransform(tm.getInstance(ringOuterEntity), tempMat)
+        }
+        if (causticRingEntity != 0) {
+            val cPhase = (stageTimeSec * 0.55f) % 1.0f
+            val cScale = 0.038f + cPhase * 0.095f + causticFlash * 0.025f
+            val cBloom = (1.0f - cPhase) * (1.2f + audioEnergy * 2.0f + causticFlash * 2.8f)
+            causticMat?.setParameter("emissiveColor", activeAccentRgb[0], activeAccentRgb[1], activeAccentRgb[2], cBloom)
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, 0f, 0.0002f, 0.034f)
+            Matrix.scaleM(tempMat, 0, cScale, 0.018f, cScale)
+            tm.setTransform(tm.getInstance(causticRingEntity), tempMat)
         }
 
         val activeMoteCount = if (appliedQuality == GraphicsQuality.ECO) 8 else ambientMotes.size
@@ -854,10 +923,6 @@ class HoloRenderer(
         }
     }
 
-    /**
-     * 3D Holographic Audio Spectrum Halo (16 orbiting EQ bars) + 2 Expanding Acoustic Sonar Rings
-     * rendered around the character during active LISTENING and THINKING phases.
-     */
     private fun stepListenSpectrum(voicePhase: VoicePhase, audioEnergy: Float) {
         val active = voicePhase == VoicePhase.LISTENING || voicePhase == VoicePhase.THINKING
         if (!active) {
@@ -870,7 +935,6 @@ class HoloRenderer(
         }
         listenFxWasActive = true
 
-        // Update shared holographic FX material color & HDR Bloom intensity
         listenFxMat?.let { m ->
             if (voicePhase == VoicePhase.LISTENING) {
                 m.setParameter("baseColor", 0.08f, 1.0f, 0.74f, 1f)
@@ -906,7 +970,6 @@ class HoloRenderer(
             tm.setTransform(tm.getInstance(listenEqBars[i]), tempMat)
         }
 
-        // 2 expanding concentric acoustic sonar ripples rising from the pedestal
         val rippleRate = if (voicePhase == VoicePhase.LISTENING) 0.75f + audioEnergy * 0.55f else 0.45f
         for (r in listenPulseRings.indices) {
             val phase = (stageTimeSec * rippleRate + r * 0.5f) % 1.0f
@@ -918,6 +981,54 @@ class HoloRenderer(
             Matrix.translateM(tempMat, 0, 0f, y, 0.034f)
             Matrix.scaleM(tempMat, 0, scale, thickness, scale)
             tm.setTransform(tm.getInstance(listenPulseRings[r]), tempMat)
+        }
+    }
+
+    private fun stepHoloOrbs(dt: Float) {
+        val tm = engine.transformManager
+        val iter = holoOrbs.iterator()
+        while (iter.hasNext()) {
+            val o = iter.next()
+            o.age += dt
+            o.vy -= 0.58f * dt
+            o.x += o.vx * dt
+            o.y += o.vy * dt
+            o.z += o.vz * dt
+
+            // Floor bounce off pedestal with haptic + caustic flash
+            if (o.y < 0.009f) {
+                o.y = 0.009f
+                if (abs(o.vy) > 0.035f) {
+                    o.vy = -o.vy * 0.76f
+                    o.vx *= 0.94f
+                    o.vz *= 0.94f
+                    causticFlash = (causticFlash + 0.65f).coerceAtMost(1f)
+                    triggerKnockHaptic(false)
+                } else {
+                    o.vy = 0f
+                    o.vx *= 0.90f
+                    o.vz *= 0.90f
+                }
+            }
+            // Side & hinge-crease walls ricochet
+            if (o.x > 0.095f) { o.x = 0.095f; o.vx = -abs(o.vx) * 0.82f }
+            if (o.x < -0.095f) { o.x = -0.095f; o.vx = abs(o.vx) * 0.82f }
+            if (o.z > 0.115f) { o.z = 0.115f; o.vz = -abs(o.vz) * 0.82f }
+            if (o.z < -0.020f) { o.z = -0.020f; o.vz = abs(o.vz) * 0.82f; triggerKnockHaptic(false) }
+
+            val fade = if (o.age > 9.0f) (1f - (o.age - 9.0f)).coerceIn(0.01f, 1f) else 1f
+            val r = 0.012f * fade
+            Matrix.setIdentityM(tempMat, 0)
+            Matrix.translateM(tempMat, 0, o.x, o.y, o.z)
+            Matrix.scaleM(tempMat, 0, r, r, r)
+            tm.setTransform(tm.getInstance(o.entity), tempMat)
+
+            if (o.age >= 10.0f) {
+                scene.removeEntities(intArrayOf(o.entity))
+                engine.destroyEntity(o.entity)
+                EntityManager.get().destroy(o.entity)
+                iter.remove()
+            }
         }
     }
 
@@ -1048,6 +1159,12 @@ class HoloRenderer(
             EntityManager.get().destroy(it)
         }
         stageEntities.clear()
+        holoOrbs.forEach {
+            scene.removeEntities(intArrayOf(it.entity))
+            engine.destroyEntity(it.entity)
+            EntityManager.get().destroy(it.entity)
+        }
+        holoOrbs.clear()
         ambientMotes.forEach {
             scene.removeEntities(intArrayOf(it.entity))
             engine.destroyEntity(it.entity)
