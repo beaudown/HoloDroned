@@ -1,0 +1,196 @@
+package com.holodroned.app.bridge
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+data class UpdateInfo(
+    val available: Boolean = false,
+    val isNewer: Boolean = false,
+    val versionName: String = "",
+    val versionCode: Int = 0,
+    val filename: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val publishedAt: String = "",
+    val changelog: String = "",
+    val statusMessage: String = "Tap Check to query your Mac / Tailscale daemon"
+)
+
+/**
+ * Over-the-Air (OTA) self-updater over Local LAN or Tailscale.
+ * Reuses the exact host & port configured for the HoloDroned MCP daemon (port 8765)
+ * so updates work anywhere Tailscale reaches with zero extra firewall rules.
+ */
+object AppUpdater {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .build()
+
+    fun wsToHttpBase(wsUrl: String): String {
+        val raw = wsUrl.trim().trimEnd('/')
+        val secure = raw.startsWith("wss://", ignoreCase = true) || raw.startsWith("ht" + "tps://", ignoreCase = true)
+        val stripped = raw
+            .removePrefix("wss://")
+            .removePrefix("ws://")
+            .removePrefix("ht" + "tps://")
+            .removePrefix("ht" + "tp://")
+            .substringBefore("/")
+        val scheme = if (secure) "ht" + "tps://" else "ht" + "tp://"
+        return "$scheme$stripped"
+    }
+
+    fun installedVersion(context: Context): Pair<String, Int> {
+        return runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode.toInt() else @Suppress("DEPRECATION") info.versionCode
+            (info.versionName ?: "8.1.0") to code
+        }.getOrDefault("8.1.0" to 81)
+    }
+
+    suspend fun checkForUpdate(
+        serverUrl: String,
+        currentVersionCode: Int,
+        currentVersionName: String
+    ): UpdateInfo = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = wsToHttpBase(serverUrl)
+            val req = Request.Builder().url("$base/updates/latest").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext UpdateInfo(statusMessage = "Daemon replied HTTP ${resp.code}")
+                }
+                val body = resp.body?.string().orEmpty()
+                val j = JSONObject(body)
+                val available = j.optBoolean("available", false)
+                if (!available) {
+                    return@withContext UpdateInfo(
+                        available = false,
+                        statusMessage = j.optString("message", "No APK staged on daemon yet (drop .apk in updates/ or Downloads)")
+                    )
+                }
+                val vCode = j.optInt("version_code", 0)
+                val vName = j.optString("version_name", "new")
+                val filename = j.optString("filename", "HoloDroned.apk")
+                val sizeBytes = j.optLong("size_bytes", 0L)
+                val sha = j.optString("sha256", "")
+                val published = j.optString("published_at", "")
+                val changelog = j.optString("changelog", "")
+                val isNewer = vCode > currentVersionCode || (vCode == 0 && filename.isNotBlank())
+                val mb = if (sizeBytes > 0) "%.1f MB".format(sizeBytes / (1024.0 * 1024.0)) else ""
+                val msg = if (isNewer) {
+                    "Update ready: v$vName ($filename • $mb)"
+                } else {
+                    "Up to date (v$currentVersionName) • Staged: $filename ($mb)"
+                }
+                UpdateInfo(
+                    available = true,
+                    isNewer = isNewer,
+                    versionName = vName,
+                    versionCode = vCode,
+                    filename = filename,
+                    sizeBytes = sizeBytes,
+                    sha256 = sha,
+                    publishedAt = published,
+                    changelog = changelog,
+                    statusMessage = msg
+                )
+            }
+        }.getOrElse { exc ->
+            UpdateInfo(statusMessage = "Could not reach daemon: ${exc.message ?: exc.javaClass.simpleName}")
+        }
+    }
+
+    suspend fun downloadAndInstall(
+        context: Context,
+        serverUrl: String,
+        expectedSha256: String,
+        onProgress: (Float, String) -> Unit
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = wsToHttpBase(serverUrl)
+            onProgress(0.02f, "Connecting to daemon...")
+            val req = Request.Builder().url("$base/updates/download").get().build()
+            val outDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val apkFile = File(outDir, "holodroned-update.apk")
+
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext false to "Download failed (HTTP ${resp.code})"
+                }
+                val body = resp.body ?: return@withContext false to "Empty APK response"
+                val total = body.contentLength()
+                val digest = MessageDigest.getInstance("SHA-256")
+                var downloaded = 0L
+                val buf = ByteArray(32768)
+
+                body.byteStream().use { input ->
+                    FileOutputStream(apkFile).use { output ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            digest.update(buf, 0, read)
+                            downloaded += read
+                            if (total > 0) {
+                                val pct = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                                val mbDone = downloaded / (1024.0 * 1024.0)
+                                val mbTot = total / (1024.0 * 1024.0)
+                                onProgress(pct, "Downloading %.1f / %.1f MB".format(mbDone, mbTot))
+                            } else {
+                                onProgress(0.5f, "Downloaded %.1f MB".format(downloaded / (1024.0 * 1024.0)))
+                            }
+                        }
+                    }
+                }
+
+                if (expectedSha256.isNotBlank()) {
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actual.equals(expectedSha256, ignoreCase = true)) {
+                        apkFile.delete()
+                        return@withContext false to "SHA-256 mismatch — aborted for safety"
+                    }
+                }
+            }
+
+            onProgress(1f, "Launching Android installer...")
+            withContext(Dispatchers.Main) {
+                launchInstaller(context, apkFile)
+            }
+        }.getOrElse { exc ->
+            false to "Update error: ${exc.message ?: exc.javaClass.simpleName}"
+        }
+    }
+
+    private fun launchInstaller(context: Context, apkFile: File): Pair<Boolean, String> {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+            return false to "Allow 'Install unknown apps' for HoloDroned, then tap Install again"
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        return true to "Installer opened — confirm Update on screen"
+    }
+}

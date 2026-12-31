@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.SportsBaseball
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VolumeDown
@@ -73,6 +74,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -99,6 +101,7 @@ import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceSource
 import com.holodroned.app.bridge.ActionFeedback
 import com.holodroned.app.bridge.MacTelemetry
+import com.holodroned.app.bridge.UpdateInfo
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.MotionStyle
@@ -181,6 +184,11 @@ fun HoloHud(
     lastReply: String,
     macTelemetry: MacTelemetry,
     actionFeedback: ActionFeedback?,
+    installedVersionLabel: String,
+    updateInfo: UpdateInfo,
+    updateBusy: Boolean,
+    updateProgress: Float,
+    updateProgressLabel: String,
     trackingPreset: TrackingPreset,
     trackingSource: TrackingSource,
     onSelectMode: (StageMode) -> Unit,
@@ -197,6 +205,8 @@ fun HoloHud(
     onToggleFullScreen: (Boolean) -> Unit,
     onQuickConnectToggle: () -> Unit,
     onSendScreenReport: () -> Unit,
+    onCheckUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     onToggleDuet: (Boolean) -> Unit,
     onToggleTurntable: (Boolean) -> Unit,
     onToggleNightLight: (Boolean) -> Unit,
@@ -405,7 +415,7 @@ fun HoloHud(
                     }
                 }
 
-                // Compact Menu Pill
+                // Compact Menu Pill (shows green badge dot when OTA update is ready)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -427,6 +437,9 @@ fun HoloHud(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    if (updateInfo.isNewer && !showDrawer) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ListenEmerald))
+                    }
                 }
 
                 // Hide UI smoothly into tiny gray handle
@@ -939,6 +952,66 @@ fun HoloHud(
                         }
 
                         HudTab.HINGE -> {
+                            SectionCard("OTA App Updates (LAN & Tailscale)") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Installed: $installedVersionLabel", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    if (updateInfo.isNewer) {
+                                        Text(
+                                            text = "NEW v${updateInfo.versionName}",
+                                            color = ListenEmerald,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (updateBusy && updateProgressLabel.isNotBlank()) updateProgressLabel else updateInfo.statusMessage,
+                                    color = MutedText,
+                                    fontSize = 11.sp
+                                )
+                                if (updateBusy) {
+                                    LinearProgressIndicator(
+                                        progress = { updateProgress.coerceIn(0f, 1f) },
+                                        color = CyanGlow,
+                                        trackColor = Color(0xFF1E293B),
+                                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = onCheckUpdate,
+                                        enabled = !updateBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Check", fontSize = 12.sp)
+                                    }
+                                    Button(
+                                        onClick = onInstallUpdate,
+                                        enabled = updateInfo.available && !updateBusy,
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (updateInfo.isNewer) Color(0xFF059669) else Color(0xFF0E7490)
+                                        ),
+                                        modifier = Modifier.weight(1.4f)
+                                    ) {
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(if (updateInfo.isNewer) "Update APK" else "Install Staged", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
                             SectionCard("Display & 3D Calibration") {
                                 ToggleRow("True Full-Screen Immersive Mode", fullScreenEnabled, onToggleFullScreen)
                                 Button(

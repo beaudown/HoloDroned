@@ -39,7 +39,9 @@ import com.holodroned.app.audio.AiBackend
 import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceAudioEngine
 import com.holodroned.app.audio.VoiceSource
+import com.holodroned.app.bridge.AppUpdater
 import com.holodroned.app.bridge.RemoteBridge
+import com.holodroned.app.bridge.UpdateInfo
 import com.holodroned.app.core.Act
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.Emotion
@@ -123,6 +125,12 @@ class MainActivity : ComponentActivity() {
     private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
+    private var installedVersionName by mutableStateOf("8.1.0")
+    private var installedVersionCode by mutableIntStateOf(81)
+    private var updateInfo by mutableStateOf(UpdateInfo())
+    private var updateBusy by mutableStateOf(false)
+    private var updateProgress by mutableFloatStateOf(0f)
+    private var updateProgressLabel by mutableStateOf("")
 
     private var downTouchX = 0f
     private var downTouchY = 0f
@@ -165,9 +173,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun triggerUpdateCheck(url: String = savedWsUrl) {
+        if (updateBusy) return
+        updateBusy = true
+        updateProgress = 0.15f
+        updateProgressLabel = "Checking daemon for updates..."
+        lifecycleScope.launch {
+            updateInfo = AppUpdater.checkForUpdate(url, installedVersionCode, installedVersionName)
+            updateBusy = false
+            updateProgress = 0f
+            updateProgressLabel = ""
+        }
+    }
+
+    private fun triggerUpdateInstall() {
+        if (updateBusy || !updateInfo.available) return
+        updateBusy = true
+        updateProgress = 0.02f
+        updateProgressLabel = "Starting download..."
+        lifecycleScope.launch {
+            val (_, msg) = AppUpdater.downloadAndInstall(
+                context = this@MainActivity,
+                serverUrl = savedWsUrl,
+                expectedSha256 = updateInfo.sha256
+            ) { pct, label ->
+                runOnUiThread {
+                    updateProgress = pct
+                    updateProgressLabel = label
+                }
+            }
+            updateInfo = updateInfo.copy(statusMessage = msg)
+            updateBusy = false
+            updateProgress = 0f
+            updateProgressLabel = ""
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Utils.init()
+        val (vName, vCode) = AppUpdater.installedVersion(this)
+        installedVersionName = vName
+        installedVersionCode = vCode
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyFullScreen(fullScreenEnabled)
 
@@ -326,6 +373,7 @@ class MainActivity : ComponentActivity() {
             flexDashboardEnabled = restoredFlex
             savedWsUrl = restoredUrl
             remoteBridge.connect(restoredUrl)
+            updateInfo = AppUpdater.checkForUpdate(restoredUrl, installedVersionCode, installedVersionName)
         }
 
         surfaceView.setOnTouchListener { v, ev ->
@@ -424,6 +472,11 @@ class MainActivity : ComponentActivity() {
                         lastReply = lastReply,
                         macTelemetry = macTelemetry,
                         actionFeedback = actionFeedback,
+                        installedVersionLabel = "v$installedVersionName ($installedVersionCode)",
+                        updateInfo = updateInfo,
+                        updateBusy = updateBusy,
+                        updateProgress = updateProgress,
+                        updateProgressLabel = updateProgressLabel,
                         trackingPreset = trackingPreset,
                         trackingSource = trackingSource,
                         onSelectMode = {
@@ -481,6 +534,8 @@ class MainActivity : ComponentActivity() {
                             if (mcpConnected) remoteBridge.disconnect() else remoteBridge.connect(savedWsUrl)
                         },
                         onSendScreenReport = { remoteBridge.sendScreenReport() },
+                        onCheckUpdate = { triggerUpdateCheck(savedWsUrl) },
+                        onInstallUpdate = { triggerUpdateInstall() },
                         onToggleDuet = { duetEnabled = it; renderer.setDuet(it) },
                         onToggleTurntable = { turntableEnabled = it; renderer.turntableEnabled = it },
                         onToggleNightLight = { nightLightEnabled = it; renderer.nightLightEnabled = it },

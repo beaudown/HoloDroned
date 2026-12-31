@@ -73,13 +73,17 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Documents" / "HoloDroned_Notes.md")))
 SCREEN_REPORT_FILE = _SCRIPT_DIR / "last_screen_report.json"
+SOUL_FILE = Path(os.environ.get("HOLODRONED_SOUL_FILE", str(_SCRIPT_DIR / "SOUL.md")))
+UPDATES_DIR = Path(os.environ.get("HOLODRONED_UPDATES_DIR", str(_SCRIPT_DIR / "updates")))
+_apk_sha_cache: dict[str, tuple[float, int, str]] = {}
 
 SYSTEM_PROMPT = (
-    "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro. "
-    "Reply warmly in 1-2 short spoken sentences. Return ONLY valid JSON with keys:\n"
+    "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro / Hermes AI hub. "
+    "Embody your SOUL.md personality and demeanor naturally. Reply warmly in 1-2 short spoken sentences. Return ONLY valid JSON with keys:\n"
     "- reply (string): spoken response\n"
     "- gesture (string): one of wave, giggle, cheer, offer, appear, listen, think, nap\n"
     "- emotion (string): one of neutral, happy, curious, excited, calm, surprised\n"
+    "- soul_growth (optional string or null): if the user shares a lasting preference, nickname, or trait for you to grow into, write 1 crisp sentence to save into SOUL.md; otherwise null\n"
     "- mac_action (optional object or null): {\"name\": \"open_app|volume|media|dark_mode|quick_note|web_search|mac_status\", \"arg\": \"...\"}\n"
     "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|set_body_style|set_motion_style|set_battery_saver|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
 )
@@ -241,6 +245,43 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             await _send_http_json(writer, "200 OK", result)
             return
 
+        if method == "GET" and path == "/updates/latest":
+            info = await asyncio.to_thread(_find_latest_apk)
+            await _send_http_json(writer, "200 OK", info)
+            return
+
+        if method == "GET" and path == "/updates/download":
+            info = await asyncio.to_thread(_find_latest_apk)
+            apk_path_str = info.get("_path", "")
+            if not info.get("available") or not apk_path_str or not Path(apk_path_str).exists():
+                await _send_http_json(writer, "404 Not Found", {"ok": False, "error": "No APK staged on daemon"})
+                return
+            apk_path = Path(apk_path_str)
+            size = apk_path.stat().st_size
+            hdr = (
+                "HTTP/1.1 200 OK\r\n"
+                "Content-Type: application/vnd.android.package-archive\r\n"
+                f"Content-Disposition: attachment; filename=\"{apk_path.name}\"\r\n"
+                f"Content-Length: {size}\r\n"
+                "Connection: close\r\n\r\n"
+            ).encode("ascii")
+            writer.write(hdr)
+            await writer.drain()
+            with apk_path.open("rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    writer.write(chunk)
+                    await writer.drain()
+            writer.close()
+            return
+
+        if method == "GET" and path == "/soul":
+            soul_text = await asyncio.to_thread(_load_soul_context, False)
+            await _send_http_json(writer, "200 OK", {"ok": bool(soul_text), "file": str(SOUL_FILE), "content": soul_text})
+            return
+
         if method == "GET" and path == "/screen-report":
             report = _last_screen_report
             if not report and SCREEN_REPORT_FILE.exists():
@@ -258,9 +299,10 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
         if method == "GET" and path == "/health":
             telem = await asyncio.to_thread(_get_mac_telemetry)
             ips = await asyncio.to_thread(_detect_host_ips)
+            apk_info = await asyncio.to_thread(_find_latest_apk)
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v8.0-portable",
+                "version": "v8.1-portable-ota-soul",
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
@@ -268,14 +310,17 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
                 "port": WS_PORT,
                 "fold_connected": _active_ws is not None and not _active_ws.closed,
                 "has_screen_report": bool(_last_screen_report) or SCREEN_REPORT_FILE.exists(),
+                "soul_loaded": SOUL_FILE.exists(),
+                "ota_apk_available": bool(apk_info.get("available")),
+                "ota_apk_name": apk_info.get("filename", ""),
                 "history_turns": len(_chat_history) // 2,
                 "telemetry": telem,
             })
             return
 
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v8 WS & Webhook Bridge",
-            "endpoints": ["ws://host:8765", "GET /health", "GET /screen-report", "POST /notify"],
+            "service": "HoloDroned v8.1 WS, OTA Update & Soul Hub",
+            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /screen-report", "POST /notify"],
         })
         return
 
@@ -299,6 +344,117 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
 # ---------------------------------------------------------------------------
 # MacBook System Actions, Notes Context & Live Telemetry
 # ---------------------------------------------------------------------------
+
+def _load_soul_context(for_prompt: bool = True) -> str:
+    try:
+        if not SOUL_FILE.exists():
+            return ""
+        text = SOUL_FILE.read_text(encoding="utf-8").strip()
+        if not text:
+            return ""
+        return ("\n--- SOUL.md (Living Companion Identity) ---\n" + text[:3200] + "\n--- END SOUL.md ---\n") if for_prompt else text
+    except Exception:
+        return ""
+
+
+def _append_soul_growth(note: str) -> bool:
+    clean = " ".join((note or "").strip().split())
+    if not clean or len(clean) < 6:
+        return False
+    try:
+        SOUL_FILE.parent.mkdir(parents=True, exist_ok=True)
+        existing = SOUL_FILE.read_text(encoding="utf-8") if SOUL_FILE.exists() else "# HoloDroned Soul (`SOUL.md`)\n\n## Evolving Memory & Learned Traits\n"
+        if clean.lower() in existing.lower():
+            return False
+        stamp = datetime.datetime.now().strftime("%Y-%m-%d")
+        entry = f"- [{stamp}] {clean}\n"
+        if "## Evolving Memory & Learned Traits" not in existing:
+            existing = existing.rstrip() + "\n\n## Evolving Memory & Learned Traits\n"
+        SOUL_FILE.write_text(existing.rstrip() + "\n" + entry, encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def _sha256_file(path: Path) -> str:
+    st = path.stat()
+    key = str(path)
+    cached = _apk_sha_cache.get(key)
+    if cached and cached[0] == st.st_mtime and cached[1] == st.st_size:
+        return cached[2]
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    _apk_sha_cache[key] = (st.st_mtime, st.st_size, digest)
+    return digest
+
+
+def _parse_apk_version(name: str) -> tuple[str, int]:
+    m = re.search(r"v?(\d+)\.(\d+)(?:\.(\d+))?", name, flags=re.IGNORECASE)
+    if m:
+        maj, minor = int(m.group(1)), int(m.group(2))
+        patch = int(m.group(3)) if m.group(3) else 0
+        return f"{maj}.{minor}.{patch}", maj * 10 + minor
+    m2 = re.search(r"(\d+)", name)
+    if m2:
+        n = int(m2.group(1))
+        return f"{n}.0.0", n * 10
+    return "latest", 0
+
+
+def _find_latest_apk() -> dict[str, Any]:
+    """Locate the newest HoloDroned APK in updates/ (or ~/Downloads) for LAN/Tailscale OTA delivery."""
+    UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    manifest_path = UPDATES_DIR / "latest.json"
+    manifest: dict[str, Any] = {}
+    if manifest_path.exists():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception:
+            manifest = {}
+
+    candidates: list[Path] = []
+    for p in UPDATES_DIR.glob("*.apk"):
+        if p.is_file():
+            candidates.append(p)
+    dl_dir = Path.home() / "Downloads"
+    if dl_dir.exists():
+        for pat in ("*HoloDroned*.apk", "*holodroned*.apk", "app-debug*.apk"):
+            for p in dl_dir.glob(pat):
+                if p.is_file():
+                    candidates.append(p)
+
+    if not candidates:
+        return {
+            "ok": True,
+            "available": False,
+            "message": f"No APK staged yet. Drop a HoloDroned .apk into {UPDATES_DIR} or ~/Downloads.",
+            "updates_dir": str(UPDATES_DIR),
+        }
+
+    newest = max(candidates, key=lambda p: p.stat().st_mtime)
+    st = newest.stat()
+    v_name, v_code = _parse_apk_version(newest.name)
+    if manifest.get("filename") == newest.name:
+        v_name = str(manifest.get("version_name") or v_name)
+        v_code = int(manifest.get("version_code") or v_code)
+    return {
+        "ok": True,
+        "available": True,
+        "version_name": v_name,
+        "version_code": v_code,
+        "filename": newest.name,
+        "size_bytes": st.st_size,
+        "sha256": _sha256_file(newest),
+        "published_at": datetime.datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+        "changelog": str(manifest.get("changelog", "")),
+        "download_path": "/updates/download",
+        "source_dir": str(newest.parent),
+        "_path": str(newest),
+    }
+
 
 def _recent_notes_context(max_lines: int = 5) -> str:
     try:
@@ -577,6 +733,18 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     """Instant (<150ms) deterministic voice action router for MacBook & Fold 8 commands."""
     raw = text.strip()
     low = raw.lower()
+
+    m_soul = re.match(r"^(?:evolve(?: your)? soul|remember in your soul|learn this trait)\s*[:,-]?\s*(.+)$", raw, flags=re.IGNORECASE)
+    if m_soul:
+        trait = m_soul.group(1).strip()
+        _append_soul_growth(trait)
+        return {
+            "reply": "Got it—I've woven that into my Soul file so I'll remember and grow with it.",
+            "gesture": "offer",
+            "emotion": "happy",
+            "action_title": "Soul Evolved",
+            "action_detail": trait[:60],
+        }
 
     if re.search(r"\b(clear memory|forget our chat|reset memory)\b", low):
         _chat_history.clear()
@@ -869,8 +1037,9 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
             "action_ok": True,
         }
 
+    soul_ctx = await asyncio.to_thread(_load_soul_context, True)
     notes_ctx = await asyncio.to_thread(_recent_notes_context, 5)
-    sys_prompt = SYSTEM_PROMPT + notes_ctx
+    sys_prompt = SYSTEM_PROMPT + soul_ctx + notes_ctx
     recent_msgs = _chat_history[-(2 * _MAX_HISTORY_TURNS):]
 
     try:
@@ -898,6 +1067,9 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
 
         parsed = _extract_json_block(raw)
         reply_text = str(parsed.get("reply", raw))
+        growth_note = parsed.get("soul_growth")
+        if isinstance(growth_note, str) and growth_note.strip():
+            await asyncio.to_thread(_append_soul_growth, growth_note)
         _chat_history.append({"role": "user", "content": user_text})
         _chat_history.append({"role": "assistant", "content": reply_text})
         if len(_chat_history) > 2 * _MAX_HISTORY_TURNS:
@@ -1123,6 +1295,50 @@ def get_screen_calibration() -> dict[str, Any]:
 
 
 @mcp.tool()
+def get_latest_apk_info() -> dict[str, Any]:
+    """Return metadata for the newest HoloDroned APK staged for LAN/Tailscale OTA updates."""
+    info = _find_latest_apk()
+    info.pop("_path", None)
+    return info
+
+
+@mcp.tool()
+def publish_apk_update(apk_path: str, version_name: str = "", version_code: int = 0, changelog: str = "") -> dict[str, Any]:
+    """Stage an APK into updates/ with manifest metadata so the Fold 8 can self-update over LAN or Tailscale."""
+    import shutil
+    src = Path(apk_path).expanduser().resolve()
+    if not src.exists() or not src.is_file():
+        return {"ok": False, "error": f"APK not found: {src}"}
+    UPDATES_DIR.mkdir(parents=True, exist_ok=True)
+    dst = UPDATES_DIR / src.name
+    if src != dst:
+        shutil.copy2(src, dst)
+    v_name, v_code = _parse_apk_version(dst.name)
+    manifest = {
+        "filename": dst.name,
+        "version_name": version_name or v_name,
+        "version_code": version_code or v_code,
+        "changelog": changelog,
+        "sha256": _sha256_file(dst),
+    }
+    (UPDATES_DIR / "latest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return {"ok": True, **manifest, "updates_dir": str(UPDATES_DIR)}
+
+
+@mcp.tool()
+def get_soul_profile() -> dict[str, Any]:
+    """Read the living SOUL.md companion personality & learned traits file."""
+    return {"ok": SOUL_FILE.exists(), "file": str(SOUL_FILE), "content": _load_soul_context(False)}
+
+
+@mcp.tool()
+def evolve_soul(trait_note: str) -> dict[str, Any]:
+    """Append a new learned preference, trait, or memory to SOUL.md so the companion evolves over time."""
+    added = _append_soul_growth(trait_note)
+    return {"ok": True, "added": added, "file": str(SOUL_FILE)}
+
+
+@mcp.tool()
 def set_ambient(sound: str = "off") -> dict[str, Any]:
     """Set procedural ambient soundscape: off, rain, warm_hum, or lofi_drone."""
     return _call_bridge({"cmd": "set_ambient", "sound": sound})
@@ -1196,7 +1412,7 @@ if __name__ == "__main__":
         ips = _detect_host_ips()
         ts = ips.get("tailscale_ip") or ips.get("lan_ip") or "localhost"
         print(
-            f"HoloDroned v8.0 Portable WS/Webhook/AI bridge ({_OS_NAME}) listening on "
+            f"HoloDroned v8.1 Portable WS/OTA/Soul bridge ({_OS_NAME}) listening on "
             f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT})",
             flush=True,
         )
