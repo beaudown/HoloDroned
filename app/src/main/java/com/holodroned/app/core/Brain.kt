@@ -8,6 +8,15 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
+enum class Emotion {
+    NEUTRAL,
+    HAPPY,
+    CURIOUS,
+    EXCITED,
+    CALM,
+    SURPRISED
+}
+
 data class Pose(
     var hop: Float = 0f,
     var floatY: Float = 0f,
@@ -27,7 +36,10 @@ data class Pose(
     var legPlus: Float = 0f,
     var legMinus: Float = 0f,
     var eyesOpen: Float = 1f,
-    var talkOpen: Float = 0f
+    var talkOpen: Float = 0f,
+    var browLift: Float = 0f,
+    var browTilt: Float = 0f,
+    var smile: Float = 0f
 ) {
     fun reset() {
         hop = 0f; floatY = 0f; spin = 0f; bob = 0f; squash = 0f
@@ -36,6 +48,7 @@ data class Pose(
         armPlus = 0f; armMinus = 0f; swingPlus = 0f; swingMinus = 0f
         legPlus = 0f; legMinus = 0f
         eyesOpen = 1f; talkOpen = 0f
+        browLift = 0f; browTilt = 0f; smile = 0f
     }
 }
 
@@ -62,8 +75,8 @@ enum class DanceStyle(val label: String) {
 data class LookTarget(val yaw: Float, val pitch: Float)
 
 /**
- * Character brain with full-body critically damped spring smoothing and zero
- * per-frame Pose allocations so 120Hz animation stays silky with zero GC jitter.
+ * Character brain with full-body + facial expression critically damped spring smoothing
+ * and zero per-frame Pose allocations so 120Hz animation stays silky with zero GC jitter.
  */
 class Brain(seed: Long = 7L) {
     companion object {
@@ -77,7 +90,7 @@ class Brain(seed: Long = 7L) {
     private val facingSpring = Spring1(0f, 4.5f)
     private val danceAmount = Spring1(0f, 3.8f)
 
-    // Full-body motion springs for buttery transitions
+    // Full-body + facial expression motion springs
     private val hopSpring = Spring1(0f, 18f)
     private val floatSpring = Spring1(0f, 8f)
     private val bobSpring = Spring1(0f, 14f)
@@ -93,8 +106,10 @@ class Brain(seed: Long = 7L) {
     private val legMinusSpring = Spring1(0f, 14f)
     private val eyesSpring = Spring1(1f, 24f)
     private val talkSpring = Spring1(0f, 22f)
+    private val browLiftSpring = Spring1(0f, 16f)
+    private val browTiltSpring = Spring1(0f, 16f)
+    private val smileSpring = Spring1(0f, 14f)
 
-    // Pre-allocated Pose buffers to eliminate per-frame heap churn
     private val rawPose = Pose()
     private val outPose = Pose()
     private val defaultLook = LookTarget(0f, 0.05f)
@@ -108,6 +123,8 @@ class Brain(seed: Long = 7L) {
 
     @Volatile var activeAct: Act? = null; private set
     @Volatile var actStartSec: Double = 0.0; private set
+    @Volatile var emotion: Emotion = Emotion.NEUTRAL
+    private var emotionUntilSec: Double = 0.0
     var facing: Float = 0f; private set
     private var desiredFacing: Float = 0f
 
@@ -121,6 +138,11 @@ class Brain(seed: Long = 7L) {
     private fun smoothStep(x: Float): Float {
         val c = x.coerceIn(0f, 1f)
         return c * c * (3f - 2f * c)
+    }
+
+    fun setEmotion(newEmotion: Emotion, tSec: Double, durationSec: Double = 6.0) {
+        emotion = newEmotion
+        emotionUntilSec = tSec + durationSec
     }
 
     fun trigger(act: Act, tSec: Double) {
@@ -149,6 +171,21 @@ class Brain(seed: Long = 7L) {
         val raw = rawPose
         raw.reset()
         val twoPi = 2f * PI.toFloat()
+
+        // Decay timed emotion back to NEUTRAL
+        if (emotion != Emotion.NEUTRAL && tSec > emotionUntilSec) {
+            emotion = Emotion.NEUTRAL
+        }
+
+        // Baseline facial expression from active emotion
+        when (emotion) {
+            Emotion.HAPPY -> { raw.browLift = 0.012f; raw.browTilt = 0.14f; raw.smile = 0.75f }
+            Emotion.CURIOUS -> { raw.browLift = 0.018f; raw.browTilt = 0.28f; raw.smile = 0.15f }
+            Emotion.EXCITED -> { raw.browLift = 0.026f; raw.browTilt = 0.18f; raw.smile = 1.0f; raw.eyesOpen = 1.15f }
+            Emotion.CALM -> { raw.browLift = -0.005f; raw.browTilt = -0.08f; raw.smile = 0.30f; raw.eyesOpen = 0.85f }
+            Emotion.SURPRISED -> { raw.browLift = 0.032f; raw.browTilt = 0.0f; raw.smile = 0.0f; raw.eyesOpen = 1.28f }
+            Emotion.NEUTRAL -> { raw.browLift = 0f; raw.browTilt = 0f; raw.smile = 0.18f }
+        }
 
         // Organic breathing + subtle idle weight shift and micro-arm sway
         val breath = sin((tSec * twoPi / 3.4).toFloat())
@@ -201,13 +238,19 @@ class Brain(seed: Long = 7L) {
         val dAmt = danceAmount.step(danceTarget, dt)
         if (dAmt > 0.01f && beat != null) applyDance(raw, danceStyle, beat, dAmt)
 
-        // Audio-reactive talk pulse
+        // Audio-reactive talk pulse + expressive syllable nods & hand gestures
         if (talkAmplitude > 0.02f) {
             val pulse = talkAmplitude.coerceIn(0f, 1f)
             raw.talkOpen = pulse
             raw.squash += pulse * 0.048f
-            raw.headPitch -= pulse * 0.09f
-            raw.bob += pulse * 0.014f
+            raw.headPitch -= pulse * 0.11f
+            raw.bob += pulse * 0.015f
+            raw.browLift += pulse * 0.014f
+            raw.smile = max(raw.smile, 0.45f + pulse * 0.35f)
+            if (activeAct == null) {
+                raw.armPlus += pulse * 0.35f
+                raw.armMinus += pulse * 0.28f
+            }
         }
 
         // Active gesture with smooth cubic envelope
@@ -225,6 +268,7 @@ class Brain(seed: Long = 7L) {
                         raw.headRoll += 0.22f * inOut
                         if (u < 0.20f) raw.hop += sin((u / 0.20f) * PI.toFloat()) * 0.065f
                         raw.eyesOpen = max(raw.eyesOpen, 0.92f - 0.35f * inOut)
+                        raw.browLift = 0.016f * inOut; raw.smile = 0.85f * inOut
                     }
                     Act.GIGGLE -> {
                         raw.squash += sin(u * PI.toFloat() * 5f) * (1f - u) * 0.13f
@@ -232,39 +276,41 @@ class Brain(seed: Long = 7L) {
                         raw.headRoll += sin(u * PI.toFloat() * 4f) * 0.20f * (1f - u)
                         raw.eyesOpen = 0.35f
                         raw.armPlus += 0.65f * inOut; raw.armMinus += 0.65f * inOut
+                        raw.browLift = 0.022f; raw.smile = 1.0f
                     }
                     Act.APPEAR -> {
                         raw.squash -= sin(u * PI.toFloat()) * 0.15f
                         val lift = 1.8f * sin(u * PI.toFloat())
                         raw.armPlus += lift; raw.armMinus += lift
+                        raw.browLift = 0.024f * inOut; raw.smile = 0.8f * inOut
                     }
                     Act.CHEER -> {
                         raw.armPlus = 2.75f * inOut; raw.armMinus = 2.75f * inOut
                         raw.hop += abs(sin(u * PI.toFloat() * 3f)) * 0.065f
                         raw.headPitch -= 0.26f * inOut
+                        raw.browLift = 0.026f * inOut; raw.smile = 1.0f * inOut
                     }
                     Act.OFFER -> {
                         raw.swingPlus = -1.5f * inOut; raw.swingMinus = -1.5f * inOut
                         raw.armPlus = 0.30f * inOut; raw.armMinus = 0.30f * inOut
                         raw.headPitch -= 0.40f * inOut; raw.lean -= 0.10f * inOut
+                        raw.browLift = 0.015f * inOut; raw.smile = 0.7f * inOut
                     }
                     Act.LISTEN -> {
                         val enter = smoothStep(min(1f, elapsed * 3.8f))
                         val mic = listenAmplitude.coerceIn(0f, 1f)
-                        // Dramatic attentive hover + forward lean toward the viewer
                         raw.floatY += (0.022f + sin(elapsed * 3.4f) * 0.008f + mic * 0.016f) * enter
                         raw.lean = (0.30f + mic * 0.10f) * enter
-                        // Cupping right hand up toward ear while steadying left arm
                         raw.armPlus = (2.15f + mic * 0.18f) * enter
                         raw.swingPlus = (-0.58f + sin(elapsed * 4.2f) * 0.08f) * enter
                         raw.armMinus = (0.42f + mic * 0.20f) * enter
                         raw.swingMinus = (0.18f) * enter
-                        // Expressive attentive head tilt + voice-reactive micro-nods
                         raw.headRoll = (0.28f + sin(elapsed * 2.1f) * 0.06f - mic * 0.10f) * enter
                         raw.headPitch = (-0.10f + sin(elapsed * 7.5f) * 0.08f * mic + mic * 0.16f) * enter
                         raw.twist = (-0.16f) * enter
-                        // Wide attentive glowing eyes + subtle live sound bounce
                         raw.eyesOpen = 1.20f + mic * 0.18f
+                        raw.browLift = (0.022f + mic * 0.012f) * enter
+                        raw.browTilt = (0.26f) * enter
                         raw.squash += mic * 0.065f
                         raw.bob += mic * 0.018f
                         raw.talkOpen = 0.12f + mic * 0.45f
@@ -280,12 +326,15 @@ class Brain(seed: Long = 7L) {
                         raw.swingPlus = -0.88f * enter
                         raw.armMinus = 0.35f * enter
                         raw.eyesOpen = 0.72f
+                        raw.browLift = 0.010f * enter
+                        raw.browTilt = -0.22f * enter
                     }
                     Act.NAP -> {
                         raw.eyesOpen = 0.08f
                         raw.headPitch = 0.35f * inOut
                         raw.lean = 0.12f * inOut
                         raw.squash = breath * 0.028f
+                        raw.browLift = -0.010f * inOut
                     }
                 }
             }
@@ -311,6 +360,9 @@ class Brain(seed: Long = 7L) {
         outPose.legMinus = legMinusSpring.step(raw.legMinus, dt)
         outPose.eyesOpen = eyesSpring.step(raw.eyesOpen, dt)
         outPose.talkOpen = talkSpring.step(raw.talkOpen, dt)
+        outPose.browLift = browLiftSpring.step(raw.browLift, dt)
+        outPose.browTilt = browTiltSpring.step(raw.browTilt, dt)
+        outPose.smile = smileSpring.step(raw.smile, dt)
         return outPose
     }
 
@@ -320,6 +372,8 @@ class Brain(seed: Long = 7L) {
         val pulse = sin(ph * PI.toFloat())
         val side = if (beat.toInt() % 2 == 0) 1f else -1f
         val twoPi = 2f * PI.toFloat()
+        p.smile = max(p.smile, 0.7f * a)
+        p.browLift += 0.012f * pulse * a
 
         when (style) {
             DanceStyle.BOUNCE -> {
