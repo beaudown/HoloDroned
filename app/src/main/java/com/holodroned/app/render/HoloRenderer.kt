@@ -588,11 +588,13 @@ class HoloRenderer(
         } else null
     }
 
-    fun loadGlb(name: String, bytes: ByteBuffer) {
+    fun loadGlb(name: String, bytes: ByteBuffer): Boolean {
+        val loaded = runCatching { GltfModelActor(engine, assetLoader, resourceLoader, scene, name, bytes) }.getOrNull() ?: return false
         activeActor.destroy(engine, scene)
-        activeActor = GltfModelActor(engine, assetLoader, resourceLoader, scene, name, bytes)
+        activeActor = loaded
         stageMode = StageMode.MODEL_VIEWER
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
+        return true
     }
 
     fun spawnLantern() {
@@ -1159,6 +1161,12 @@ class HoloRenderer(
             EntityManager.get().destroy(it)
         }
         stageEntities.clear()
+        lanterns.forEach {
+            scene.removeEntities(intArrayOf(it.entity))
+            engine.destroyEntity(it.entity)
+            EntityManager.get().destroy(it.entity)
+        }
+        lanterns.clear()
         holoOrbs.forEach {
             scene.removeEntities(intArrayOf(it.entity))
             engine.destroyEntity(it.entity)

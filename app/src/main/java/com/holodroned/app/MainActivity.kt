@@ -117,8 +117,9 @@ class MainActivity : ComponentActivity() {
             uri ?: return@registerForActivityResult
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@registerForActivityResult
             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.glb"
-            renderer.loadGlb(name, ByteBuffer.wrap(bytes))
-            activeMode = StageMode.MODEL_VIEWER
+            if (renderer.loadGlb(name, ByteBuffer.wrap(bytes))) {
+                activeMode = StageMode.MODEL_VIEWER
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -173,7 +174,18 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )
-        remoteBridge = RemoteBridge(renderer, hingeController, voiceAudio)
+        remoteBridge = RemoteBridge(
+            renderer = renderer,
+            hingeController = hingeController,
+            voiceAudio = voiceAudio,
+            onRemoteMode = { mode ->
+                activeMode = mode
+                if (mode == StageMode.REAL_OBJECT) { lowerLockout = true; renderer.lowerTouchLockout = true }
+            },
+            onRemoteCast = { cast -> activeCast = cast },
+            onRemoteDance = { style -> danceStyle = style },
+            onRemoteQuality = { q -> graphicsQuality = q }
+        )
 
         lifecycleScope.launch {
             val prefs = runCatching { holoPrefs.data.first() }.getOrNull()
@@ -339,6 +351,7 @@ class MainActivity : ComponentActivity() {
                         onToggleHandsFree = {
                             handsFreeEnabled = it
                             voiceAudio.handsFreeEnabled = it
+                            if (!it) voiceAudio.stopListening()
                             saveBoolPref(KEY_HANDS_FREE, it)
                         },
                         onSelectDance = { danceStyle = it; renderer.danceStyle = it },
@@ -400,6 +413,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        voiceAudio.stopListening()
         renderer.stop(); motionFallback.stop(); hingeController.stop()
         super.onPause()
     }

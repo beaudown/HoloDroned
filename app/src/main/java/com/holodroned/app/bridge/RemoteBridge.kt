@@ -43,7 +43,11 @@ data class ActionFeedback(
 class RemoteBridge(
     private val renderer: HoloRenderer,
     private val hingeController: HingeController,
-    private val voiceAudio: VoiceAudioEngine
+    private val voiceAudio: VoiceAudioEngine,
+    private val onRemoteMode: (StageMode) -> Unit = {},
+    private val onRemoteCast: (CastMember) -> Unit = {},
+    private val onRemoteDance: (DanceStyle) -> Unit = {},
+    private val onRemoteQuality: (GraphicsQuality) -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -125,24 +129,33 @@ class RemoteBridge(
     }
 
     fun sendUserSpeech(transcript: String) {
-        val ws = socket ?: return
-        renderer.brain.trigger(Act.THINK, System.nanoTime() / 1e9)
+        val ws = socket
         val payload = JSONObject().apply {
             put("type", "user_speech")
             put("text", transcript)
             put("backend", voiceAudio.aiBackend.name.lowercase())
         }
-        ws.send(payload.toString())
+        if (!_connected.value || ws == null || !ws.send(payload.toString())) {
+            renderer.brain.clearAct()
+            postActionFeedback("MacBook Offline", "Start MCP daemon on Mac", ok = false)
+            val fallback = "My MacBook link is offline right now."
+            _lastReply.value = fallback
+            voiceAudio.speak(fallback)
+            return
+        }
+        renderer.brain.trigger(Act.THINK, System.nanoTime() / 1e9)
     }
 
     fun sendMacAction(name: String, arg: String = "") {
-        val ws = socket ?: return
+        val ws = socket
         val payload = JSONObject().apply {
             put("type", "mac_action")
             put("name", name)
             put("arg", arg)
         }
-        ws.send(payload.toString())
+        if (!_connected.value || ws == null || !ws.send(payload.toString())) {
+            postActionFeedback("MacBook Offline", "Start MCP daemon on Mac", ok = false)
+        }
     }
 
     private fun postActionFeedback(title: String, detail: String, ok: Boolean) {
@@ -198,24 +211,32 @@ class RemoteBridge(
                 sendAck(ws, reqId, if (ok) "ok" else "clip_not_found")
             }
             "set_dance" -> {
-                val style = runCatching { DanceStyle.valueOf(json.optString("style", "BOUNCE").uppercase()) }.getOrDefault(DanceStyle.NONE)
+                val rawStyle = json.optString("style").ifBlank { json.optString("value", "BOUNCE") }
+                val style = runCatching { DanceStyle.valueOf(rawStyle.uppercase()) }.getOrDefault(DanceStyle.NONE)
                 renderer.danceStyle = style
+                onRemoteDance(style)
                 if (json.has("bpm")) renderer.danceBpm = json.optDouble("bpm", 108.0).toFloat()
                 sendAck(ws, reqId, "ok")
             }
             "set_mode" -> {
-                val mode = runCatching { StageMode.valueOf(json.optString("mode", "COMPANION").uppercase()) }.getOrDefault(StageMode.COMPANION)
+                val rawMode = json.optString("mode").ifBlank { json.optString("value", "COMPANION") }
+                val mode = runCatching { StageMode.valueOf(rawMode.uppercase()) }.getOrDefault(StageMode.COMPANION)
                 renderer.stageMode = mode
+                onRemoteMode(mode)
                 sendAck(ws, reqId, "ok")
             }
             "set_cast" -> {
-                val m = runCatching { CastMember.valueOf(json.optString("name", "PIM").uppercase()) }.getOrDefault(CastMember.PIM)
+                val rawName = json.optString("name").ifBlank { json.optString("value", "PIM") }
+                val m = runCatching { CastMember.valueOf(rawName.uppercase()) }.getOrDefault(CastMember.PIM)
                 renderer.selectCastMember(m)
+                onRemoteCast(m)
                 sendAck(ws, reqId, "ok")
             }
             "set_quality" -> {
-                val q = runCatching { GraphicsQuality.valueOf(json.optString("quality", "BALANCED").uppercase()) }.getOrDefault(GraphicsQuality.BALANCED)
+                val rawQ = json.optString("quality").ifBlank { json.optString("value", "BALANCED") }
+                val q = runCatching { GraphicsQuality.valueOf(rawQ.uppercase()) }.getOrDefault(GraphicsQuality.BALANCED)
                 renderer.setGraphicsQuality(q)
+                onRemoteQuality(q)
                 sendAck(ws, reqId, "ok")
             }
             "spawn_lantern" -> {

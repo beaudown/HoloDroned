@@ -1,27 +1,40 @@
 #!/usr/bin/env python3
 """
-HoloDroned MacBook MCP Server + Hybrid Voice Action Hub
-- Live WebSocket bridge to Galaxy Z Fold 8 (ws://0.0.0.0:8765)
-- Direct MacBook Voice Actions (apps, volume, media, dark mode, notes, clipboard, web, system status)
-- Hybrid AI routing (fast-path intent engine + Local LM Studio/Ollama + Gemini API)
-- Live 5s MacBook telemetry push for Fold 8 Flex Mode Desk Dashboard
+HoloDroned MacBook MCP Server + Hybrid Voice Action Hub (Zero-Dependency Daemon Mode)
+- Live WebSocket bridge to Galaxy Z Fold 8 (ws://0.0.0.0:8765) using stdlib asyncio RFC 6455
+- Direct MacBook Voice Actions (apps, volume, media, dark mode, notes, web search, system status)
+- Hybrid AI routing (fast-path intent engine + Local LM Studio/Ollama + Gemini API via stdlib urllib)
+- Live 5s MacBook telemetry push for Fold 8 Desk & MacBook Companion
 """
 
 import asyncio
+import base64
 import datetime
+import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import threading
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-import httpx
-import websockets
-from mcp.server.fastmcp import FastMCP
+try:
+    from mcp.server.fastmcp import FastMCP
+    mcp: Any = FastMCP("holodroned")
+except ImportError:
+    class _DummyMCP:
+        def tool(self):
+            return lambda fn: fn
+
+        def run(self):
+            raise RuntimeError("Install 'mcp' package for stdio MCP mode, or run with --daemon.")
+
+    mcp = _DummyMCP()
 
 WS_HOST = os.environ.get("HOLODRONED_WS_HOST", "0.0.0.0")
 WS_PORT = int(os.environ.get("HOLODRONED_WS_PORT", "8765"))
@@ -41,12 +54,129 @@ SYSTEM_PROMPT = (
     "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|spawn_lantern|toss_prop|set_quality\", \"value\": \"...\"}"
 )
 
-mcp = FastMCP("holodroned")
+_WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 _bridge_loop: Optional[asyncio.AbstractEventLoop] = None
-_active_ws: Any = None
+_active_ws: Optional["_StdlibWebSocket"] = None
 _pending: dict[str, asyncio.Future] = {}
 _last_state: dict[str, Any] = {}
+
+
+# ---------------------------------------------------------------------------
+# Zero-Dependency RFC 6455 Asyncio WebSocket Server (OkHttp-Compatible)
+# ---------------------------------------------------------------------------
+
+class _StdlibWebSocket:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self._reader = reader
+        self._writer = writer
+        self._write_lock = asyncio.Lock()
+        self.closed = False
+
+    async def send(self, text: str) -> None:
+        if self.closed:
+            return
+        await self._send_frame(0x1, text.encode("utf-8"))
+
+    async def _send_frame(self, opcode: int, payload: bytes) -> None:
+        if self.closed:
+            return
+        length = len(payload)
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        if length < 126:
+            header.append(length)
+        elif length < 65536:
+            header.append(126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(127)
+            header.extend(struct.pack("!Q", length))
+        async with self._write_lock:
+            self._writer.write(bytes(header) + payload)
+            await self._writer.drain()
+
+    async def recv_text(self) -> Optional[str]:
+        while not self.closed:
+            try:
+                head = await self._reader.readexactly(2)
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
+                self.closed = True
+                return None
+
+            b1, b2 = head[0], head[1]
+            opcode = b1 & 0x0F
+            masked = (b2 & 0x80) != 0
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", await self._reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", await self._reader.readexactly(8))[0]
+
+            mask_key = await self._reader.readexactly(4) if masked else b""
+            data = await self._reader.readexactly(length) if length > 0 else b""
+            if masked and length > 0:
+                data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+
+            if opcode == 0x8:  # Close
+                try:
+                    await self._send_frame(0x8, b"")
+                except Exception:
+                    pass
+                self.closed = True
+                return None
+            if opcode == 0x9:  # Ping -> Pong (keeps OkHttp 20s ping alive)
+                await self._send_frame(0xA, data)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+            if opcode == 0x1:  # Text
+                return data.decode("utf-8", errors="replace")
+        return None
+
+    async def close(self) -> None:
+        self.closed = True
+        try:
+            self._writer.close()
+            await self._writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        raw_req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
+    except Exception:
+        writer.close()
+        return
+
+    headers: dict[str, str] = {}
+    for line in raw_req.decode("latin-1", errors="ignore").split("\r\n")[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+
+    ws_key = headers.get("sec-websocket-key")
+    if not ws_key:
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 26\r\n\r\nHoloDroned WS Bridge Ready")
+        await writer.drain()
+        writer.close()
+        return
+
+    accept = base64.b64encode(hashlib.sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()).decode("ascii")
+    resp = (
+        "HTTP/1.1 101 Switching Protocols\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+    )
+    writer.write(resp.encode("ascii"))
+    await writer.drain()
+
+    ws = _StdlibWebSocket(reader, writer)
+    try:
+        await _ws_handler(ws)
+    finally:
+        await ws.close()
 
 
 # ---------------------------------------------------------------------------
@@ -157,7 +287,6 @@ def _execute_mac_action(name: str, arg: str = "") -> dict[str, Any]:
 
     if name == "media":
         low = arg.lower()
-        # Try Spotify first if running, then Apple Music, else System Events space fallback
         if low in ("play", "pause", "play_pause", "toggle"):
             script = (
                 'if application "Spotify" is running then\n'
@@ -208,7 +337,7 @@ def _execute_mac_action(name: str, arg: str = "") -> dict[str, Any]:
             ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
             with NOTES_FILE.open("a", encoding="utf-8") as f:
                 f.write(f"- [{ts}] {arg}\n")
-            return {"ok": True, "title": "Saved Voice Note", "detail": arg[:60], "reply": f"Got it, I saved that note on your MacBook.", "gesture": "offer", "emotion": "happy"}
+            return {"ok": True, "title": "Saved Voice Note", "detail": arg[:60], "reply": "Got it, I saved that note on your MacBook.", "gesture": "offer", "emotion": "happy"}
         except Exception as exc:
             return {"ok": False, "title": "Note Failed", "detail": str(exc), "reply": "I couldn't write that note right now.", "gesture": "wave", "emotion": "curious"}
 
@@ -239,7 +368,6 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     raw = text.strip()
     low = raw.lower()
 
-    # 1. MacBook Volume
     if re.search(r"\b(mute)\b", low) and "unmute" not in low:
         return {"mac_action": ("volume", "mute")}
     if re.search(r"\bunmute\b", low):
@@ -252,7 +380,6 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(volume down|turn down|quieter|softer)\b", low):
         return {"mac_action": ("volume", "down")}
 
-    # 2. MacBook Media
     if re.search(r"\b(pause|play|resume)\s*(music|spotify|song|track|playback)?\b", low) and len(low.split()) <= 4:
         return {"mac_action": ("media", "play_pause")}
     if re.search(r"\b(next track|skip song|next song|skip track)\b", low):
@@ -260,32 +387,26 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(previous track|previous song|last song|go back a song)\b", low):
         return {"mac_action": ("media", "previous")}
 
-    # 3. Open Mac App
     m_open = re.match(r"^(?:hey\s+\w+\s+)?(?:open|launch|start)\s+([a-z0-9 .+-]+)$", low)
     if m_open:
         app_name = m_open.group(1).strip().title()
-        # Normalize common macOS app names
         aliases = {"Youtube": "Safari", "Vs Code": "Visual Studio Code", "Vscode": "Visual Studio Code", "Lm Studio": "LM Studio"}
         app_name = aliases.get(app_name, app_name)
         return {"mac_action": ("open_app", app_name)}
 
-    # 4. Quick Note
     m_note = re.match(r"^(?:take a note|note that|save a note|remind me)\s*[:,-]?\s*(.+)$", raw, flags=re.IGNORECASE)
     if m_note:
         return {"mac_action": ("quick_note", m_note.group(1).strip())}
 
-    # 5. Web Search on MacBook
     m_search = re.match(r"^(?:search|google|look up)\s+(.+?)(?:\s+on\s+(?:my\s+)?mac(?:book)?)?$", raw, flags=re.IGNORECASE)
     if m_search:
         return {"mac_action": ("web_search", m_search.group(1).strip())}
 
-    # 6. Dark Mode & Mac Status
     if re.search(r"\b(dark mode|light mode|toggle appearance)\b", low):
         return {"mac_action": ("dark_mode", "toggle")}
     if re.search(r"\b(macbook status|mac status|battery|how is my mac|how's my mac)\b", low):
         return {"mac_action": ("mac_status", "")}
 
-    # 7. Fold 8 Holo Controls by Voice
     for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen"):
         if re.search(rf"\b(switch to|summon|be|change to)\s+{cast}\b", low):
             return {
@@ -363,8 +484,19 @@ def _extract_json_block(raw: str) -> dict[str, Any]:
         return {"reply": cleaned[:220], "gesture": "wave", "emotion": "happy"}
 
 
+def _http_post_json(url: str, body: dict[str, Any], timeout: float = 20.0) -> dict[str, Any]:
+    data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
 async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
-    # Fast-path deterministic voice commands first for instant reliability
     fast = _fast_path_voice_router(user_text)
     if fast is not None:
         if "mac_action" in fast:
@@ -388,46 +520,43 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
             "action_ok": True,
         }
 
-    # Conversational AI query (Local LM Studio/Ollama or Gemini API)
     try:
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            if backend == "gemini_api" and GEMINI_API_KEY:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-                body = {
-                    "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\nUser: {user_text}"}]}],
-                    "generationConfig": {"responseMimeType": "application/json"},
-                }
-                r = await client.post(url, json=body)
-                r.raise_for_status()
-                raw = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            else:
-                body = {
-                    "model": LOCAL_LLM_MODEL,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": user_text},
-                    ],
-                    "temperature": 0.7,
-                }
-                r = await client.post(LOCAL_LLM_URL, json=body)
-                r.raise_for_status()
-                raw = r.json()["choices"][0]["message"]["content"]
-            parsed = _extract_json_block(raw)
-            out: dict[str, Any] = {
-                "reply": str(parsed.get("reply", raw)),
-                "gesture": str(parsed.get("gesture", "wave")),
-                "emotion": str(parsed.get("emotion", "happy")),
+        if backend == "gemini_api" and GEMINI_API_KEY:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+            body = {
+                "contents": [{"parts": [{"text": f"{SYSTEM_PROMPT}\nUser: {user_text}"}]}],
+                "generationConfig": {"responseMimeType": "application/json"},
             }
-            mac_act = parsed.get("mac_action")
-            if isinstance(mac_act, dict) and mac_act.get("name"):
-                res = await asyncio.to_thread(_execute_mac_action, str(mac_act["name"]), str(mac_act.get("arg", "")))
-                out["action_title"] = res["title"]
-                out["action_detail"] = res["detail"]
-                out["action_ok"] = res["ok"]
-            holo_act = parsed.get("holo_action")
-            if isinstance(holo_act, dict) and holo_act.get("cmd"):
-                out["holo_action"] = holo_act
-            return out
+            resp_json = await asyncio.to_thread(_http_post_json, url, body, 20.0)
+            raw = resp_json["candidates"][0]["content"]["parts"][0]["text"]
+        else:
+            body = {
+                "model": LOCAL_LLM_MODEL,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_text},
+                ],
+                "temperature": 0.7,
+            }
+            resp_json = await asyncio.to_thread(_http_post_json, LOCAL_LLM_URL, body, 20.0)
+            raw = resp_json["choices"][0]["message"]["content"]
+
+        parsed = _extract_json_block(raw)
+        out: dict[str, Any] = {
+            "reply": str(parsed.get("reply", raw)),
+            "gesture": str(parsed.get("gesture", "wave")),
+            "emotion": str(parsed.get("emotion", "happy")),
+        }
+        mac_act = parsed.get("mac_action")
+        if isinstance(mac_act, dict) and mac_act.get("name"):
+            res = await asyncio.to_thread(_execute_mac_action, str(mac_act["name"]), str(mac_act.get("arg", "")))
+            out["action_title"] = res["title"]
+            out["action_detail"] = res["detail"]
+            out["action_ok"] = res["ok"]
+        holo_act = parsed.get("holo_action")
+        if isinstance(holo_act, dict) and holo_act.get("cmd"):
+            out["holo_action"] = holo_act
+        return out
     except Exception as exc:
         return {
             "reply": f"I heard you, though my MacBook AI backend wasn't reachable ({type(exc).__name__}).",
@@ -436,9 +565,9 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
         }
 
 
-async def _telemetry_pusher(websocket: Any) -> None:
+async def _telemetry_pusher(websocket: _StdlibWebSocket) -> None:
     try:
-        while True:
+        while not websocket.closed:
             telem = await asyncio.to_thread(_get_mac_telemetry)
             await websocket.send(json.dumps(telem))
             await asyncio.sleep(5.0)
@@ -446,12 +575,15 @@ async def _telemetry_pusher(websocket: Any) -> None:
         pass
 
 
-async def _ws_handler(websocket: Any) -> None:
+async def _ws_handler(websocket: _StdlibWebSocket) -> None:
     global _active_ws, _last_state
     _active_ws = websocket
     telem_task = asyncio.create_task(_telemetry_pusher(websocket))
     try:
-        async for raw in websocket:
+        while True:
+            raw = await websocket.recv_text()
+            if raw is None:
+                break
             msg = json.loads(raw)
             mtype = msg.get("type")
             if mtype == "state":
@@ -464,7 +596,6 @@ async def _ws_handler(websocket: Any) -> None:
                     "action_detail": res["detail"],
                     "action_ok": res["ok"],
                 }))
-                # Push fresh telemetry right after a Mac control tap
                 telem = await asyncio.to_thread(_get_mac_telemetry)
                 await websocket.send(json.dumps(telem))
             elif mtype == "user_speech":
@@ -492,7 +623,7 @@ async def _ws_handler(websocket: Any) -> None:
 
 
 async def _send_cmd(payload: dict[str, Any], timeout: float = 4.0) -> dict[str, Any]:
-    if _active_ws is None:
+    if _active_ws is None or _active_ws.closed:
         return {"error": "No HoloDroned device connected. Connect from the Fold 8 Voice tab."}
     req_id = uuid.uuid4().hex[:8]
     payload["id"] = req_id
@@ -602,8 +733,9 @@ def _start_ws_thread() -> None:
     _bridge_loop = loop
 
     async def runner() -> None:
-        async with websockets.serve(_ws_handler, WS_HOST, WS_PORT):
-            await asyncio.Future()
+        server = await asyncio.start_server(_accept_websocket, WS_HOST, WS_PORT)
+        async with server:
+            await server.serve_forever()
 
     asyncio.set_event_loop(loop)
     loop.run_until_complete(runner())

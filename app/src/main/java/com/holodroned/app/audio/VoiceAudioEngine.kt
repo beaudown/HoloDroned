@@ -118,6 +118,7 @@ class VoiceAudioEngine(
     }
 
     fun speak(text: String) {
+        if (isListeningNow) stopListening()
         if (voiceSource == VoiceSource.OFFLINE_CHIRPS) {
             playChirp(1.15f)
             if (handsFreeEnabled) {

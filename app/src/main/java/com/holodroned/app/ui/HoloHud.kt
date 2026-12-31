@@ -761,6 +761,11 @@ fun HoloHud(
                             }
                             Text("Hinge Simulator (${hinge.simulatedAngle?.toInt()?.toString() ?: "Live Sensor"})", color = Color.White, fontSize = 12.sp)
                             Slider(value = hinge.angleDegrees, onValueChange = { onSimAngleChange(it) }, valueRange = 85f..180f)
+                            if (hinge.simulatedAngle != null) {
+                                Button(onClick = { onSimAngleChange(null) }, shape = RoundedCornerShape(12.dp)) {
+                                    Text("Reset to Live Hinge Sensor")
+                                }
+                            }
                             Text("Tracking Source & Preset", color = MutedText, fontSize = 12.sp)
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 TrackingSource.entries.forEach { src ->
