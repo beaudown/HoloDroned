@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -46,10 +48,16 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SportsBaseball
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.VolumeDown
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WavingHand
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,7 +87,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.holodroned.app.audio.AiBackend
 import com.holodroned.app.audio.VoiceSource
+import com.holodroned.app.bridge.ActionFeedback
+import com.holodroned.app.bridge.MacTelemetry
 import com.holodroned.app.core.DanceStyle
+import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeState
@@ -88,6 +99,9 @@ import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.TravelDirection
 import com.holodroned.app.render.VoicePhase
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -109,8 +123,12 @@ private val ThinkViolet = Color(0xFFA855F7)
 private val MutedText = Color(0xFF94A3B8)
 
 /**
- * Streamlined Glassmorphic Foldable HUD with unified Active Voice Mode Capsule
- * synchronized in real time with the 3D Filament stage aura and spectrum halo.
+ * 3D-Pure Foldable HUD:
+ * - Bottom half (y > 50%) and hinge seam remain 100% free of 2D UI overlays so the
+ *   dual-plane off-axis 3D optical illusion stays completely unobstructed.
+ * - Top edge holds only the slim status/Talk/Menu bar + transient voice/action capsules.
+ * - Slide-down Menu Drawer stays strictly within the top half and houses Cast, Stage,
+ *   Modes (including Desk Clock, Pomodoro & MacBook Telemetry/Controls), Voice, and Hinge.
  */
 @Composable
 fun HoloHud(
@@ -125,6 +143,9 @@ fun HoloHud(
     nightLightEnabled: Boolean,
     lowerLockout: Boolean,
     focusRunning: Boolean,
+    focusSecondsLeft: Int,
+    flexDashboardEnabled: Boolean,
+    handsFreeEnabled: Boolean,
     danceStyle: DanceStyle,
     speedKmh: Float,
     direction: TravelDirection,
@@ -137,6 +158,8 @@ fun HoloHud(
     partialTranscript: String,
     mcpConnected: Boolean,
     lastReply: String,
+    macTelemetry: MacTelemetry,
+    actionFeedback: ActionFeedback?,
     trackingPreset: TrackingPreset,
     trackingSource: TrackingSource,
     onSelectMode: (StageMode) -> Unit,
@@ -147,9 +170,15 @@ fun HoloHud(
     onToggleNightLight: (Boolean) -> Unit,
     onToggleLowerLockout: (Boolean) -> Unit,
     onToggleFocus: (Boolean) -> Unit,
+    onResetFocus: () -> Unit,
+    onToggleFlexDashboard: (Boolean) -> Unit,
+    onToggleHandsFree: (Boolean) -> Unit,
     onSelectDance: (DanceStyle) -> Unit,
+    onSelectEmotion: (Emotion) -> Unit,
     onSpawnLantern: () -> Unit,
+    onTossOrb: () -> Unit,
     onWave: () -> Unit,
+    onMacQuickAction: (String, String) -> Unit,
     onSpeedChange: (Float) -> Unit,
     onDirectionChange: (TravelDirection) -> Unit,
     onWeatherChange: (Float) -> Unit,
@@ -175,6 +204,7 @@ fun HoloHud(
     val castList = CastMember.entries
     val castIdx = castList.indexOf(activeCast)
     val isVoiceActive = voicePhase != VoicePhase.IDLE
+    val focusTag = if (focusRunning) " • %02d:%02d".format(focusSecondsLeft / 60, focusSecondsLeft % 60) else ""
 
     Box(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
         if (showSeamGuide) {
@@ -239,7 +269,7 @@ fun HoloHud(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "HOLODRONED • ${hinge.angleDegrees.toInt()}° • ${liveFps} FPS • ${activeMode.label}",
+                    text = "HOLODRONED • ${hinge.angleDegrees.toInt()}° • ${liveFps} FPS • ${activeMode.label}$focusTag",
                     color = Color.White,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -273,7 +303,7 @@ fun HoloHud(
                             VoicePhase.LISTENING -> "Listening"
                             VoicePhase.THINKING -> "Thinking"
                             VoicePhase.SPEAKING -> "Speaking"
-                            VoicePhase.IDLE -> "Talk"
+                            VoicePhase.IDLE -> if (handsFreeEnabled) "Hands-Free" else "Talk"
                         },
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
@@ -298,113 +328,64 @@ fun HoloHud(
             }
         }
 
-        // Live assistant reply bubble (when not actively listening)
-        if (lastReply.isNotBlank() && !showDrawer && voicePhase != VoicePhase.LISTENING) {
-            Text(
-                text = lastReply,
-                color = Color.White,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 60.dp, start = 20.dp, end = 20.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(GlassBg)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp, vertical = 8.dp)
-            )
-        }
-
-        // Upfront Unified Active Voice Mode Capsule (replaces Quick Action Rail during Listening/Thinking/Speaking)
-        AnimatedVisibility(
-            visible = !showDrawer && isVoiceActive,
-            enter = fadeIn() + slideInVertically { it / 3 },
-            exit = fadeOut() + slideOutVertically { it / 3 },
+        // Top-edge transient feedback stack (strictly top screen; bottom screen & hinge stay 100% pure 3D)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier
-                .align(Alignment.Center)
-                .padding(bottom = 26.dp, start = 16.dp, end = 16.dp)
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp, start = 16.dp, end = 16.dp)
         ) {
-            ActiveVoiceCapsule(
-                phase = voicePhase,
-                level = voiceLevel,
-                partialTranscript = partialTranscript,
-                actorName = activeCast.displayName.substringBefore(" ("),
-                onStop = onStopListening
-            )
-        }
-
-        // Always-visible Quick Action Rail (shown when Voice is IDLE and drawer is closed)
-        AnimatedVisibility(
-            visible = !showDrawer && !isVoiceActive,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(bottom = 26.dp, start = 14.dp, end = 14.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(GlassBg)
-                    .border(1.dp, GlassBorder, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            AnimatedVisibility(
+                visible = !showDrawer && isVoiceActive,
+                enter = fadeIn() + slideInVertically { -it / 3 },
+                exit = fadeOut() + slideOutVertically { -it / 3 }
             ) {
-                IconButton(
-                    onClick = { onSelectCast(castList[(castIdx - 1 + castList.size) % castList.size]) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous cast", tint = Color.White)
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable { selectedTab = 0; showDrawer = true }
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(Color(activeCast.accentRgb[0], activeCast.accentRgb[1], activeCast.accentRgb[2]))
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = activeCast.displayName.substringBefore(" ("),
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                IconButton(
-                    onClick = { onSelectCast(castList[(castIdx + 1) % castList.size]) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(Icons.Rounded.ChevronRight, contentDescription = "Next cast", tint = Color.White)
-                }
+                ActiveVoiceCapsule(
+                    phase = voicePhase,
+                    level = voiceLevel,
+                    partialTranscript = partialTranscript,
+                    actorName = activeCast.displayName.substringBefore(" ("),
+                    handsFreeEnabled = handsFreeEnabled,
+                    onStop = onStopListening
+                )
+            }
 
-                QuickPillButton(
-                    icon = Icons.Rounded.WavingHand,
-                    label = "Wave",
-                    active = false,
-                    onClick = onWave
-                )
-                QuickPillButton(
-                    icon = Icons.Rounded.MusicNote,
-                    label = if (danceStyle == DanceStyle.NONE) "Dance" else danceStyle.label,
-                    active = danceStyle != DanceStyle.NONE,
-                    onClick = {
-                        onSelectDance(
-                            if (danceStyle == DanceStyle.NONE) activeCast.defaultDance else DanceStyle.NONE
+            AnimatedVisibility(visible = actionFeedback != null && !showDrawer, enter = fadeIn(), exit = fadeOut()) {
+                actionFeedback?.let { fb ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xE0071A14))
+                            .border(1.dp, if (fb.ok) ListenEmerald else Color(0xFFF59E0B), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = if (fb.ok) ListenEmerald else Color(0xFFF59E0B),
+                            modifier = Modifier.size(16.dp)
                         )
+                        Text(fb.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        if (fb.detail.isNotBlank()) {
+                            Text("• ${fb.detail}", color = MutedText, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
-                )
-                QuickPillButton(
-                    icon = Icons.Rounded.Lightbulb,
-                    label = "Lantern",
-                    active = false,
-                    onClick = onSpawnLantern
+                }
+            }
+
+            if (lastReply.isNotBlank() && !showDrawer && voicePhase != VoicePhase.LISTENING) {
+                Text(
+                    text = lastReply,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(GlassBg)
+                        .border(1.dp, GlassBorder, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
         }
@@ -427,8 +408,59 @@ fun HoloHud(
                     .background(GlassDrawerBg)
                     .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
                     .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Quick Action Strip inside the top-half drawer (keeps the 3D stage & bottom floor completely clean)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF070B13))
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    IconButton(
+                        onClick = { onSelectCast(castList[(castIdx - 1 + castList.size) % castList.size]) },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous cast", tint = Color.White)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(Color(activeCast.accentRgb[0], activeCast.accentRgb[1], activeCast.accentRgb[2]))
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = activeCast.displayName.substringBefore(" ("),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    IconButton(
+                        onClick = { onSelectCast(castList[(castIdx + 1) % castList.size]) },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next cast", tint = Color.White)
+                    }
+                    QuickPillButton(icon = Icons.Rounded.WavingHand, label = "Wave", active = false, onClick = onWave)
+                    QuickPillButton(
+                        icon = Icons.Rounded.MusicNote,
+                        label = if (danceStyle == DanceStyle.NONE) "Dance" else danceStyle.label,
+                        active = danceStyle != DanceStyle.NONE,
+                        onClick = {
+                            onSelectDance(if (danceStyle == DanceStyle.NONE) activeCast.defaultDance else DanceStyle.NONE)
+                        }
+                    )
+                    QuickPillButton(icon = Icons.Rounded.SportsBaseball, label = "Orb", active = false, onClick = onTossOrb)
+                    QuickPillButton(icon = Icons.Rounded.Lightbulb, label = "Lantern", active = false, onClick = onSpawnLantern)
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -579,6 +611,20 @@ fun HoloHud(
                                 }
                             }
 
+                            Text("Facial Expression", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Row(
+                                Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Emotion.entries.forEach { emo ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onSelectEmotion(emo) },
+                                        label = { Text(emo.name.lowercase().replaceFirstChar { it.uppercase() }) }
+                                    )
+                                }
+                            }
+
                             Text("Dance Choreography", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             Row(
                                 Modifier.horizontalScroll(rememberScrollState()),
@@ -597,23 +643,23 @@ fun HoloHud(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
+                                    onClick = onTossOrb,
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.SportsBaseball, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Toss Holo-Orb")
+                                }
+                                Button(
                                     onClick = onSpawnLantern,
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Release Lantern")
-                                }
-                                Button(
-                                    onClick = onWave,
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Icon(Icons.Rounded.WavingHand, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Wave Hello")
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Lantern")
                                 }
                             }
                             ToggleRow("Night Light (Warm Dim Room)", nightLightEnabled, onToggleNightLight)
@@ -666,11 +712,22 @@ fun HoloHud(
                                     }
                                 }
                             }
+                            Text("Desk & MacBook Companion (Top-Half Drawer Only)", color = MutedText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            FlexDeskDashboardBar(
+                                focusRunning = focusRunning,
+                                focusSecondsLeft = focusSecondsLeft,
+                                mcpConnected = mcpConnected,
+                                mac = macTelemetry,
+                                onToggleFocus = { onToggleFocus(!focusRunning) },
+                                onResetFocus = onResetFocus,
+                                onMacAction = onMacQuickAction
+                            )
                             ToggleRow("25-Min Focus Mode (Nap / Wake)", focusRunning, onToggleFocus)
                             ToggleRow("Lower-Half Touch Lockout", lowerLockout, onToggleLowerLockout)
                         }
 
                         HudTab.VOICE -> {
+                            ToggleRow("Hands-Free Continuous Conversation", handsFreeEnabled, onToggleHandsFree)
                             Text("Voice Source", color = MutedText, fontSize = 12.sp)
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 VoiceSource.entries.forEach { vs ->
@@ -689,6 +746,11 @@ fun HoloHud(
                                     Text(if (mcpConnected) "Disconnect" else "Connect")
                                 }
                             }
+                            Text(
+                                text = "Voice actions: \"open Spotify\", \"volume up/down/50\", \"pause music\", \"next track\", \"dark mode\", \"MacBook status\", \"take a note...\", \"switch to Cosmo\", \"toss an orb\"",
+                                color = MutedText,
+                                fontSize = 11.sp
+                            )
                         }
 
                         HudTab.HINGE -> {
@@ -718,16 +780,114 @@ fun HoloHud(
     }
 }
 
-/**
- * High-clarity, glassmorphic Active Voice Mode capsule synchronized with the 3D
- * Listen/Think/Speak stage aura and animated in real time by microphone RMS.
- */
+@Composable
+private fun FlexDeskDashboardBar(
+    focusRunning: Boolean,
+    focusSecondsLeft: Int,
+    mcpConnected: Boolean,
+    mac: MacTelemetry,
+    onToggleFocus: () -> Unit,
+    onResetFocus: () -> Unit,
+    onMacAction: (String, String) -> Unit
+) {
+    val timeText = remember(mac.timeLabel, focusSecondsLeft) {
+        mac.timeLabel.ifBlank { SimpleDateFormat("h:mm a", Locale.US).format(Date()) }
+    }
+    val dateText = remember { SimpleDateFormat("EEE, MMM d", Locale.US).format(Date()) }
+    val mm = (focusSecondsLeft / 60).coerceAtLeast(0)
+    val ss = (focusSecondsLeft % 60).coerceAtLeast(0)
+    val timerText = "%02d:%02d".format(mm, ss)
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color(0xD9080E18))
+            .border(1.dp, GlassBorder, RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        // Desk Clock
+        Column {
+            Text(timeText, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+            Text(dateText, color = MutedText, fontSize = 11.sp)
+        }
+
+        // Pomodoro Focus Timer
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xFF121A2B))
+                .border(1.dp, if (focusRunning) CyanGlow.copy(alpha = 0.7f) else Color(0x22FFFFFF), RoundedCornerShape(14.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Column {
+                Text("FOCUS", color = if (focusRunning) CyanGlow else MutedText, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text(timerText, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            }
+            IconButton(onClick = onToggleFocus, modifier = Modifier.size(30.dp)) {
+                Icon(
+                    if (focusRunning) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    contentDescription = "Toggle Focus",
+                    tint = CyanGlow,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(onClick = onResetFocus, modifier = Modifier.size(26.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Reset Focus", tint = MutedText, modifier = Modifier.size(16.dp))
+            }
+        }
+
+        // Live MacBook Pro Telemetry + 1-Tap Media/Volume Controls
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (mcpConnected) {
+                Column(horizontalAlignment = Alignment.End) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Rounded.BatteryChargingFull, contentDescription = null, tint = ListenEmerald, modifier = Modifier.size(13.dp))
+                        Text(
+                            text = if (mac.batteryPct >= 0) "${mac.batteryPct}% • CPU ${mac.cpuLoad}" else "Mac Online",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = "${mac.frontApp} • Vol ${if (mac.muted) "Mute" else "${mac.volumePct}%"}",
+                        color = MutedText,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = { onMacAction("volume", "down") }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.VolumeDown, contentDescription = "Mac Volume Down", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onMacAction("media", "play_pause") }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Mac Play Pause", tint = ListenEmerald, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = { onMacAction("volume", "up") }, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Rounded.VolumeUp, contentDescription = "Mac Volume Up", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            } else {
+                Text("Mac Offline", color = MutedText, fontSize = 11.sp)
+            }
+        }
+    }
+}
+
 @Composable
 private fun ActiveVoiceCapsule(
     phase: VoicePhase,
     level: Float,
     partialTranscript: String,
     actorName: String,
+    handsFreeEnabled: Boolean,
     onStop: () -> Unit
 ) {
     val accent = when (phase) {
@@ -737,14 +897,14 @@ private fun ActiveVoiceCapsule(
         VoicePhase.IDLE -> CyanGlow
     }
     val headline = when (phase) {
-        VoicePhase.LISTENING -> "LISTENING"
+        VoicePhase.LISTENING -> if (handsFreeEnabled) "LISTENING • HANDS-FREE" else "LISTENING"
         VoicePhase.THINKING -> "THINKING"
         VoicePhase.SPEAKING -> "$actorName SPEAKING"
         VoicePhase.IDLE -> ""
     }
     val subtitle = when (phase) {
         VoicePhase.LISTENING -> if (partialTranscript.isNotBlank()) "\"$partialTranscript\"" else "$actorName is tuned in — speak now..."
-        VoicePhase.THINKING -> "Processing your request on MacBook..."
+        VoicePhase.THINKING -> "Processing on MacBook..."
         VoicePhase.SPEAKING -> "Responding aloud"
         VoicePhase.IDLE -> ""
     }
@@ -769,7 +929,6 @@ private fun ActiveVoiceCapsule(
             .border(1.5.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        // Pulsing status beacon
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
@@ -786,15 +945,9 @@ private fun ActiveVoiceCapsule(
             )
         }
 
-        // Upfront status title + live partial transcript
         Column(modifier = Modifier.weight(1f, fill = false)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(accent)
-                )
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(accent))
                 Text(
                     text = headline,
                     color = accent,
@@ -813,7 +966,6 @@ private fun ActiveVoiceCapsule(
             )
         }
 
-        // 9-bar live reactive equalizer matching the 3D circular spectrum halo
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -866,11 +1018,7 @@ private fun QuickPillButton(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .background(if (active) Color(0xFF0E7490) else Color(0xFF162033))
-            .border(
-                1.dp,
-                if (active) CyanGlow else Color(0x28FFFFFF),
-                RoundedCornerShape(12.dp)
-            )
+            .border(1.dp, if (active) CyanGlow else Color(0x28FFFFFF), RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp)
     ) {
