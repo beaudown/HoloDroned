@@ -399,10 +399,10 @@ fun HoloHud(
                     )
                 }
 
-                // 1-Tap Gimbal Spatial Re-Center
+                // 1-Tap Camera Re-Center (hardware-gimbal style snap to center)
                 StripIconButton(
                     icon = Icons.Rounded.MyLocation,
-                    contentDescription = "Reset View / Re-center Gimbal",
+                    contentDescription = "Recenter Camera",
                     active = false,
                     activeColor = CyanGlow,
                     onClick = onRecenterView
@@ -1004,7 +1004,7 @@ fun HoloHud(
                                     ) {
                                         Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
                                         Spacer(Modifier.width(5.dp))
-                                        Text("Reset View", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                        Text("Recenter Cam", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
                                     Button(
                                         onClick = onSendScreenReport,
@@ -1134,7 +1134,7 @@ fun HoloHud(
                     }
                     StripIconButton(
                         icon = Icons.Rounded.MyLocation,
-                        contentDescription = "Re-center View",
+                        contentDescription = "Recenter Camera",
                         active = false,
                         activeColor = CyanGlow,
                         onClick = onRecenterView

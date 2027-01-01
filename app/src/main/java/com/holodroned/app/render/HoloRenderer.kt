@@ -216,6 +216,8 @@ class HoloRenderer(
     private var lastSurfaceH: Int = 0
     private var lastSplitPx: Int = 0
     private var lastEye: Vec3 = Vec3(0f, 0.22f, 0.46f)
+    private var lastRawCameraEye: Vec3? = null
+    private var cameraEyeOffset: Vec3 = Vec3(0f, 0f, 0f)
     private var deckEntity: Int = 0
     private var outerPedestalEntity: Int = 0
     private var innerPedestalEntity: Int = 0
@@ -864,8 +866,17 @@ class HoloRenderer(
         voiceAudio.playKnock(if (heavy) 0.9f else 0.5f)
     }
 
-    /** Gimbal-style view reset: re-zeros camera orbit, drag angles, turntable, and companion facing. */
+    /** Camera re-center (inspired by a hardware gimbal's recenter button): snaps camera eye offset, orbit, drag, turntable, and companion facing to dead center. */
     fun recenterView() {
+        lastRawCameraEye?.let { raw ->
+            cameraEyeOffset = Vec3(
+                (raw.x - neutralEye.x).coerceIn(-0.35f, 0.35f),
+                (raw.y - neutralEye.y).coerceIn(-0.28f, 0.28f),
+                (raw.z - neutralEye.z).coerceIn(-0.25f, 0.25f)
+            )
+        } ?: run {
+            cameraEyeOffset = Vec3(0f, 0f, 0f)
+        }
         flatOrbitYaw = 0f
         dragYaw = 0f
         dragPitch = 0.25f
@@ -1017,8 +1028,16 @@ class HoloRenderer(
             DisplayLayout.window(Vec2(screenWidthMeters, screenHeightMeters), hinge.presentation)
         }
 
+        val rawCamEye = viewerTracker.primaryEye()
+        lastRawCameraEye = rawCamEye
         val targetEye = when (trackingSource) {
-            TrackingSource.CAMERA -> viewerTracker.primaryEye() ?: tiltEyeProvider(neutralEye)
+            TrackingSource.CAMERA -> rawCamEye?.let {
+                Vec3(
+                    it.x - cameraEyeOffset.x,
+                    (it.y - cameraEyeOffset.y).coerceIn(0.04f, 0.65f),
+                    (it.z - cameraEyeOffset.z).coerceIn(0.18f, 0.95f)
+                )
+            } ?: tiltEyeProvider(neutralEye)
             TrackingSource.TILT -> tiltEyeProvider(neutralEye)
             TrackingSource.DRAG -> Vec3(sin(dragYaw) * 0.46f, dragPitch, cos(dragYaw) * 0.46f)
         }
