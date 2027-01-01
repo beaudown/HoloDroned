@@ -302,7 +302,7 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             apk_info = await asyncio.to_thread(_find_latest_apk)
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v8.1-portable-ota-soul",
+                "version": "v9.0-portable-ota-soul",
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
@@ -319,7 +319,7 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             return
 
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v8.1 WS, OTA Update & Soul Hub",
+            "service": "HoloDroned v9.0 WS, OTA Update & Soul Hub",
             "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /screen-report", "POST /notify"],
         })
         return
@@ -484,18 +484,32 @@ def _run_osascript(script: str, timeout: float = 4.0) -> tuple[bool, str]:
 
 def _detect_host_ips() -> dict[str, str]:
     """Auto-detect Tailscale IPv4 and local LAN IPv4 so this daemon is portable across machines."""
+    ipv4_re = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
     ts_ip = os.environ.get("HOLODRONED_PUBLIC_HOST", "").strip()
-    if not ts_ip:
+    if ts_ip and not ipv4_re.match(ts_ip):
+        ts_ip = ""
+    if not ts_ip and _OS_NAME == "Darwin":
         try:
-            res = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=2.0)
-            if res.returncode == 0:
-                for ln in res.stdout.splitlines():
-                    ln = ln.strip()
-                    if ln:
-                        ts_ip = ln
-                        break
+            out = subprocess.run(["/sbin/ifconfig"], capture_output=True, text=True, timeout=2.0).stdout
+            for m in re.finditer(r"inet (100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+)", out):
+                ts_ip = m.group(1)
+                break
         except Exception:
             pass
+    if not ts_ip:
+        for cmd in (["tailscale", "ip", "-4"], ["/opt/homebrew/bin/tailscale", "ip", "-4"], ["/usr/local/bin/tailscale", "ip", "-4"]):
+            try:
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=2.0)
+                if res.returncode == 0:
+                    for ln in res.stdout.splitlines():
+                        ln = ln.strip()
+                        if ipv4_re.match(ln):
+                            ts_ip = ln
+                            break
+                    if ts_ip:
+                        break
+            except Exception:
+                pass
     lan_ip = ""
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -924,7 +938,7 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(macbook status|mac status|battery|how is my mac|how's my mac)\b", low):
         return {"mac_action": ("mac_status", "")}
 
-    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen"):
+    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex"):
         if re.search(rf"\b(switch to|summon|be|change to)\s+{cast}\b", low):
             return {
                 "holo_action": {"cmd": "set_cast", "name": cast},
@@ -1358,7 +1372,7 @@ def roll_die(sides: int = 6) -> dict[str, Any]:
 
 @mcp.tool()
 def set_cast(name: str = "pim") -> dict[str, Any]:
-    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, or lumen."""
+    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, or vex."""
     return _call_bridge({"cmd": "set_cast", "name": name})
 
 
@@ -1412,7 +1426,7 @@ if __name__ == "__main__":
         ips = _detect_host_ips()
         ts = ips.get("tailscale_ip") or ips.get("lan_ip") or "localhost"
         print(
-            f"HoloDroned v8.1 Portable WS/OTA/Soul bridge ({_OS_NAME}) listening on "
+            f"HoloDroned v9.0 Portable WS/OTA/Soul bridge ({_OS_NAME}) listening on "
             f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT})",
             flush=True,
         )

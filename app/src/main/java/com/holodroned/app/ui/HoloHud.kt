@@ -41,17 +41,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.DevicesFold
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
@@ -61,6 +60,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsBaseball
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -122,30 +122,29 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 enum class HudTab(val label: String, val icon: ImageVector) {
-    CAST("Avatar", Icons.Rounded.Person),
+    CAST("Cast", Icons.Rounded.Person),
     STAGE("Stage", Icons.Rounded.AutoAwesome),
-    MODES("Modes", Icons.Rounded.GridView),
-    VOICE("Voice", Icons.Rounded.GraphicEq),
-    HINGE("Screen", Icons.Rounded.DevicesFold)
+    LIVE("Live", Icons.Rounded.GraphicEq),
+    SYSTEM("System", Icons.Rounded.Settings)
 }
 
-private val GlassStripBg = Color(0xBD070B12)
-private val GlassDrawerBg = Color(0xF0080C15)
-private val GlassCardBg = Color(0xFF101726)
-private val GlassBorder = Color(0x3360A5FA)
-private val SubtleBorder = Color(0x1FFFFFFF)
+private val GlassStripBg = Color(0xC2060A11)
+private val GlassDrawerBg = Color(0xF2070B13)
+private val GlassCardBg = Color(0xFF0E1523)
+private val GlassSubBg = Color(0xFF080D17)
+private val GlassBorder = Color(0x3860A5FA)
+private val SubtleBorder = Color(0x1EFFFFFF)
 private val CyanGlow = Color(0xFF22D3EE)
 private val ListenEmerald = Color(0xFF10F5B8)
 private val ThinkViolet = Color(0xFFA855F7)
+private val AmberWarn = Color(0xFFF59E0B)
 private val MutedText = Color(0xFF94A3B8)
 
 /**
- * Modern, Reactive, Stealth-Capable 3D-Pure Foldable HUD:
- * - Bottom half (y > 50%) and hinge crease stay 100% free of 2D UI overlays.
- * - Top edge holds an ultra-slim floating strip with a clickable Connection pill,
- *   1-tap Pure Black Void toggle, Full-Screen toggle, Mic, Menu, and Hide-UI control.
- * - Tapping Hide UI smoothly slides the entire bar away into a single tiny, subtle
- *   gray handle pill at the very top edge so the screen is pure black + 3D character(s) only.
+ * HoloDroned v9.0 Streamlined 3D-Pure Foldable HUD:
+ * - Bottom half (y > 50%) and hinge crease remain 100% free of 2D UI overlays.
+ * - Ultra-slim stealth-hideable top strip with smart Tailscale/LAN auto-connect pill.
+ * - Clean 4-tab menu (Cast, Stage, Live, System) with collapsible advanced sections.
  */
 @Composable
 fun HoloHud(
@@ -162,6 +161,9 @@ fun HoloHud(
     fullScreenEnabled: Boolean,
     liveFps: Int,
     savedWsUrl: String,
+    activeWsUrl: String,
+    mcpProbing: Boolean,
+    mcpRouteLabel: String,
     duetEnabled: Boolean,
     turntableEnabled: Boolean,
     nightLightEnabled: Boolean,
@@ -241,6 +243,9 @@ fun HoloHud(
     var hudHidden by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableIntStateOf(0) }
     var showSeamGuide by remember { mutableStateOf(false) }
+    var showAtmosphere by remember { mutableStateOf(false) }
+    var showCustomUrl by remember { mutableStateOf(false) }
+    var showAdvancedHinge by remember { mutableStateOf(false) }
     var wsUrl by remember { mutableStateOf(savedWsUrl) }
     LaunchedEffect(savedWsUrl) { if (savedWsUrl.isNotBlank()) wsUrl = savedWsUrl }
 
@@ -302,15 +307,13 @@ fun HoloHud(
             }
         }
 
-        // Ultra-slim reactive floating top strip (glides smoothly out of view when hidden)
+        // Ultra-slim floating top strip
         AnimatedVisibility(
             visible = !hudHidden,
             enter = fadeIn(tween(220)) + slideInVertically(
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
             ) { -it },
-            exit = fadeOut(tween(180)) + slideOutVertically(
-                animationSpec = tween(220)
-            ) { -it },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(220)) { -it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 6.dp, start = 10.dp, end = 10.dp)
@@ -334,33 +337,35 @@ fun HoloHud(
                     )
                     .padding(horizontal = 6.dp, vertical = 4.dp)
             ) {
-                // Clickable Connection Button (replaces wide text status line)
+                // Clickable Smart Auto-Connect Pill (shows Tailscale / LAN route when linked)
                 val connColor = when {
                     voicePhase == VoicePhase.LISTENING -> ListenEmerald
                     voicePhase == VoicePhase.THINKING -> ThinkViolet
                     mcpConnected -> Color(0xFF22C55E)
-                    else -> Color(0xFFF59E0B)
+                    mcpProbing -> CyanGlow
+                    else -> AmberWarn
+                }
+                val connLabel = when {
+                    mcpConnected && mcpRouteLabel == "Tailscale" -> "Mac • TS"
+                    mcpConnected && mcpRouteLabel == "LAN" -> "Mac • LAN"
+                    mcpConnected -> "Mac"
+                    mcpProbing -> "Linking…"
+                    else -> "Connect"
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (mcpConnected) Color(0x2622C55E) else Color(0x24F59E0B))
+                        .background(if (mcpConnected) Color(0x2622C55E) else if (mcpProbing) Color(0x2422D3EE) else Color(0x24F59E0B))
                         .border(1.dp, connColor.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                         .clickable { onQuickConnectToggle() }
                         .padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(connColor))
-                    Text(
-                        text = if (mcpConnected) "Mac" else "Connect",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(connLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
 
-                // 1-Tap Pure OLED Black Void Toggle
                 StripIconButton(
                     icon = Icons.Rounded.DarkMode,
                     contentDescription = "Pure Black Mode",
@@ -369,7 +374,6 @@ fun HoloHud(
                     onClick = { onTogglePureBlack(!isPureBlack) }
                 )
 
-                // 1-Tap Full-Screen Immersive Toggle
                 StripIconButton(
                     icon = if (fullScreenEnabled) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                     contentDescription = "Full Screen",
@@ -378,7 +382,7 @@ fun HoloHud(
                     onClick = { onToggleFullScreen(!fullScreenEnabled) }
                 )
 
-                // Compact Mic / Talk Pill
+                // Compact Mic Pill
                 val micBg = when (voicePhase) {
                     VoicePhase.LISTENING -> Color(0xFF059669)
                     VoicePhase.THINKING -> Color(0xFF7C3AED)
@@ -415,7 +419,7 @@ fun HoloHud(
                     }
                 }
 
-                // Compact Menu Pill (shows green badge dot when OTA update is ready)
+                // Compact Menu Pill
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -431,18 +435,12 @@ fun HoloHud(
                         tint = Color.White,
                         modifier = Modifier.size(14.dp)
                     )
-                    Text(
-                        text = if (showDrawer) "Close" else "Menu",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text(if (showDrawer) "Close" else "Menu", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     if (updateInfo.isNewer && !showDrawer) {
                         Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ListenEmerald))
                     }
                 }
 
-                // Hide UI smoothly into tiny gray handle
                 StripIconButton(
                     icon = Icons.Rounded.KeyboardArrowUp,
                     contentDescription = "Hide HUD",
@@ -453,7 +451,7 @@ fun HoloHud(
             }
         }
 
-        // Top-edge transient feedback stack (strictly top half; never crosses hinge)
+        // Top-edge transient feedback stack (never crosses hinge)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -484,13 +482,13 @@ fun HoloHud(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color(0xE0071A14))
-                            .border(1.dp, if (fb.ok) ListenEmerald else Color(0xFFF59E0B), RoundedCornerShape(14.dp))
+                            .border(1.dp, if (fb.ok) ListenEmerald else AmberWarn, RoundedCornerShape(14.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Icon(
                             Icons.Rounded.CheckCircle,
                             contentDescription = null,
-                            tint = if (fb.ok) ListenEmerald else Color(0xFFF59E0B),
+                            tint = if (fb.ok) ListenEmerald else AmberWarn,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(fb.title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -515,13 +513,13 @@ fun HoloHud(
             }
         }
 
-        // Modern Glassmorphic Slide-Down Menu Sheet (strictly confined to upper half above hinge)
+        // Clean 4-Tab Glassmorphic Drawer (strictly upper half above hinge)
         AnimatedVisibility(
             visible = showDrawer && !hudHidden,
-            enter = fadeIn(tween(200)) + slideInVertically(
+            enter = fadeIn(tween(190)) + slideInVertically(
                 animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
             ) { -it / 4 },
-            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 4 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { -it / 4 },
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.46f)
@@ -537,72 +535,14 @@ fun HoloHud(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Quick Action Bar + live telemetry pill
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF060910))
-                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                ) {
-                    IconButton(
-                        onClick = { onSelectCast(castList[(castIdx - 1 + castList.size) % castList.size]) },
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous cast", tint = Color.White)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 2.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(Color(activeCast.accentRgb[0], activeCast.accentRgb[1], activeCast.accentRgb[2]))
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = activeCast.displayName.substringBefore(" ("),
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(
-                        onClick = { onSelectCast(castList[(castIdx + 1) % castList.size]) },
-                        modifier = Modifier.size(26.dp)
-                    ) {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next cast", tint = Color.White)
-                    }
-                    QuickPillButton(icon = Icons.Rounded.WavingHand, label = "Wave", active = false, onClick = onWave)
-                    QuickPillButton(
-                        icon = Icons.Rounded.MusicNote,
-                        label = if (danceStyle == DanceStyle.NONE) "Dance" else danceStyle.label,
-                        active = danceStyle != DanceStyle.NONE,
-                        onClick = {
-                            onSelectDance(if (danceStyle == DanceStyle.NONE) activeCast.defaultDance else DanceStyle.NONE)
-                        }
-                    )
-                    QuickPillButton(icon = Icons.Rounded.SportsBaseball, label = "Orb", active = false, onClick = onTossOrb)
-                    QuickPillButton(icon = Icons.Rounded.Lightbulb, label = "Lantern", active = false, onClick = onSpawnLantern)
-                    Text(
-                        text = "${hinge.angleDegrees.toInt()}° • ${liveFps}fps",
-                        color = MutedText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                // Segmented Tab Bar
+                // Clean 4-Tab Segmented Navigation
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color(0xFF060910))
+                        .background(GlassSubBg)
                         .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     HudTab.entries.forEachIndexed { idx, tab ->
                         val selected = selectedTab == idx
@@ -617,7 +557,7 @@ fun HoloHud(
                                     shape = RoundedCornerShape(11.dp)
                                 )
                                 .clickable { selectedTab = idx }
-                                .padding(vertical = 7.dp, horizontal = 3.dp),
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -627,19 +567,23 @@ fun HoloHud(
                                 tint = if (selected) CyanGlow else MutedText,
                                 modifier = Modifier.size(15.dp)
                             )
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = tab.label,
                                 color = if (selected) Color.White else MutedText,
-                                fontSize = 11.sp,
+                                fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1
                             )
+                            if (tab == HudTab.SYSTEM && updateInfo.isNewer) {
+                                Spacer(Modifier.width(4.dp))
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ListenEmerald))
+                            }
                         }
                     }
                 }
 
-                // Tab Content
+                // Tab Body
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -648,49 +592,64 @@ fun HoloHud(
                 ) {
                     when (HudTab.entries[selectedTab]) {
                         HudTab.CAST -> {
-                            SectionCard("Body Profile & Movement Feel") {
-                                Text("Silhouette", color = MutedText, fontSize = 11.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    BodyStyle.entries.forEach { style ->
-                                        SegmentedChoice(
-                                            label = style.label,
-                                            selected = style == bodyStyle,
-                                            onClick = { onSelectBodyStyle(style) },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                            // Compact Active Character Strip + Quick Wave/Dance
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(GlassCardBg)
+                                    .border(1.dp, SubtleBorder, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onSelectCast(castList[(castIdx - 1 + castList.size) % castList.size]) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ChevronLeft, contentDescription = "Prev", tint = Color.White)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(activeCast.accentRgb[0], activeCast.accentRgb[1], activeCast.accentRgb[2]))
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(activeCast.displayName, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    IconButton(
+                                        onClick = { onSelectCast(castList[(castIdx + 1) % castList.size]) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Next", tint = Color.White)
                                     }
                                 }
-                                Text("Gait & Animation Style", color = MutedText, fontSize = 11.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    MotionStyle.entries.forEach { ms ->
-                                        SegmentedChoice(
-                                            label = if (ms == MotionStyle.NATURAL) "Natural (Fluid)" else "Robot (Bobble)",
-                                            selected = ms == motionStyle,
-                                            onClick = { onSelectMotionStyle(ms) },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    QuickPillButton(Icons.Rounded.WavingHand, "Wave", false, onWave)
+                                    QuickPillButton(
+                                        Icons.Rounded.MusicNote,
+                                        if (danceStyle == DanceStyle.NONE) "Dance" else danceStyle.label,
+                                        danceStyle != DanceStyle.NONE
+                                    ) {
+                                        onSelectDance(if (danceStyle == DanceStyle.NONE) activeCast.defaultDance else DanceStyle.NONE)
                                     }
                                 }
                             }
 
-                            SectionCard("Holographic Cast") {
-                                castList.chunked(2).forEach { pair ->
+                            // 3-Column Cast Picker (12 models including 4 NEW!)
+                            SectionCard("Companions (${castList.size})") {
+                                castList.chunked(3).forEach { rowItems ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                                     ) {
-                                        pair.forEach { member ->
+                                        rowItems.forEach { member ->
                                             val isSelected = member == activeCast
                                             Surface(
                                                 onClick = { onSelectCast(member) },
                                                 shape = RoundedCornerShape(12.dp),
-                                                color = if (isSelected) Color(0xFF172B47) else Color(0xFF0A0F1A),
+                                                color = if (isSelected) Color(0xFF172B47) else GlassSubBg,
                                                 border = BorderStroke(
                                                     width = if (isSelected) 1.5.dp else 1.dp,
                                                     color = if (isSelected) CyanGlow else SubtleBorder
@@ -698,12 +657,12 @@ fun HoloHud(
                                                 modifier = Modifier.weight(1f)
                                             ) {
                                                 Row(
-                                                    modifier = Modifier.padding(9.dp),
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                                                     verticalAlignment = Alignment.CenterVertically
                                                 ) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(26.dp)
+                                                            .size(22.dp)
                                                             .clip(CircleShape)
                                                             .background(Color(member.bodyRgb[0], member.bodyRgb[1], member.bodyRgb[2]))
                                                             .border(
@@ -712,203 +671,199 @@ fun HoloHud(
                                                                 CircleShape
                                                             )
                                                     )
-                                                    Spacer(Modifier.width(8.dp))
-                                                    Column {
-                                                        Text(
-                                                            text = member.displayName.substringBefore(" ("),
-                                                            color = Color.White,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontSize = 12.sp
-                                                        )
+                                                    Spacer(Modifier.width(7.dp))
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            Text(
+                                                                text = member.displayName.substringBefore(" ("),
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            if (member.isNew) {
+                                                                Text("NEW", color = ListenEmerald, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold)
+                                                            }
+                                                        }
                                                         Text(
                                                             text = member.displayName.substringAfter("(", "").removeSuffix(")"),
                                                             color = MutedText,
-                                                            fontSize = 10.sp
+                                                            fontSize = 9.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                     }
                                                 }
                                             }
                                         }
-                                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                                        repeat(3 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                                     }
                                 }
                             }
 
-                            ToggleRow("Duet Mode (2 Characters)", duetEnabled, onToggleDuet)
-                            ToggleRow("Turntable Showcase Spin", turntableEnabled, onToggleTurntable)
-                            if (activeMode == StageMode.MODEL_VIEWER && modelClips.isNotEmpty()) {
-                                SectionCard("Embedded Model Clips") {
-                                    Row(
-                                        Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
+                            // Style & Motion in one tidy card
+                            SectionCard("Silhouette & Movement") {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    BodyStyle.entries.forEach { style ->
+                                        SegmentedChoice(style.label, style == bodyStyle, { onSelectBodyStyle(style) }, Modifier.weight(1f))
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    MotionStyle.entries.forEach { ms ->
+                                        SegmentedChoice(
+                                            if (ms == MotionStyle.NATURAL) "Natural (Organic)" else "Robot (Bobble)",
+                                            ms == motionStyle,
+                                            { onSelectMotionStyle(ms) },
+                                            Modifier.weight(1f)
+                                        )
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    CompactToggleChip("Duet (x2)", duetEnabled, { onToggleDuet(!duetEnabled) }, Modifier.weight(1f))
+                                    CompactToggleChip("Turntable", turntableEnabled, { onToggleTurntable(!turntableEnabled) }, Modifier.weight(1f))
+                                    CompactToggleChip("Import .GLB", false, { showDrawer = false; onPickGlb() }, Modifier.weight(1f))
+                                }
+                                if (activeMode == StageMode.MODEL_VIEWER && modelClips.isNotEmpty()) {
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         modelClips.forEach { clip ->
-                                            FilterChip(selected = false, onClick = { onPlayClip(clip) }, label = { Text(clip) })
+                                            FilterChip(selected = false, onClick = { onPlayClip(clip) }, label = { Text(clip, fontSize = 11.sp) })
                                         }
                                     }
                                 }
                             }
-                            Button(
-                                onClick = { showDrawer = false; onPickGlb() },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Import Custom .GLB / .glTF / .VRM")
-                            }
                         }
 
                         HudTab.STAGE -> {
-                            SectionCard("Backdrop & Battery Efficiency") {
-                                ToggleRow("Pure OLED Black Void (3D Pop + Battery)", isPureBlack, onTogglePureBlack)
-                                ToggleRow("Battery Saver (Adaptive 24–30 FPS)", batterySaverEnabled, onToggleBatterySaver)
-                                Text("Stage Theme", color = MutedText, fontSize = 11.sp)
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                            SectionCard("Look & Performance") {
+                                ToggleRow("Pure OLED Black Void", isPureBlack, onTogglePureBlack)
+                                ToggleRow("Battery Saver (Adaptive FPS)", batterySaverEnabled, onToggleBatterySaver)
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     StageTheme.entries.forEach { th ->
-                                        FilterChip(
-                                            selected = th == stageTheme,
-                                            onClick = { onSelectTheme(th) },
-                                            label = { Text(th.label, fontSize = 12.sp) }
-                                        )
+                                        FilterChip(selected = th == stageTheme, onClick = { onSelectTheme(th) }, label = { Text(th.label, fontSize = 11.sp) })
                                     }
                                 }
-                                Text("Graphics Fidelity (${liveFps} FPS)", color = MutedText, fontSize = 11.sp)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     GraphicsQuality.entries.forEach { q ->
-                                        SegmentedChoice(
-                                            label = q.label,
-                                            selected = q == graphicsQuality,
-                                            onClick = { onSelectQuality(q) },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                        SegmentedChoice(q.label, q == graphicsQuality, { onSelectQuality(q) }, Modifier.weight(1f))
                                     }
                                 }
                             }
 
-                            SectionCard("Expressions, Dance & Interactive Props") {
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                            SectionCard("Express & Play") {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Emotion.entries.forEach { emo ->
                                         FilterChip(
                                             selected = false,
                                             onClick = { onSelectEmotion(emo) },
-                                            label = { Text(emo.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 12.sp) }
+                                            label = { Text(emo.name.lowercase().replaceFirstChar { it.uppercase() }, fontSize = 11.sp) }
                                         )
                                     }
                                 }
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     DanceStyle.entries.forEach { d ->
-                                        FilterChip(
-                                            selected = d == danceStyle,
-                                            onClick = { onSelectDance(d) },
-                                            label = { Text(d.label, fontSize = 12.sp) }
-                                        )
+                                        FilterChip(selected = d == danceStyle, onClick = { onSelectDance(d) }, label = { Text(d.label, fontSize = 11.sp) })
                                     }
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Button(
                                         onClick = onTossOrb,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(11.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Rounded.SportsBaseball, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.SportsBaseball, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Orb", fontSize = 12.sp)
+                                        Text("Orb", fontSize = 11.sp)
                                     }
-                                    Button(
-                                        onClick = onSpawnLantern,
-                                        shape = RoundedCornerShape(12.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Button(onClick = onSpawnLantern, shape = RoundedCornerShape(11.dp), modifier = Modifier.weight(1f)) {
+                                        Icon(Icons.Rounded.Lightbulb, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Lantern", fontSize = 12.sp)
+                                        Text("Lantern", fontSize = 11.sp)
                                     }
                                     Button(
                                         onClick = onRollDie,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(11.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB45309)),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Text("Roll d6", fontSize = 12.sp)
+                                        Text("Roll d6", fontSize = 11.sp)
                                     }
                                 }
                             }
 
-                            SectionCard("Atmosphere & Motion Effects") {
-                                Text("Ambient Soundscape", color = MutedText, fontSize = 11.sp)
-                                Row(
-                                    Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                            // Collapsible Atmosphere & Road Effects (keeps Stage clean)
+                            CollapsibleSection("Atmosphere, Audio & Road Effects", showAtmosphere, { showAtmosphere = !showAtmosphere }) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     AmbientSound.entries.forEach { amb ->
-                                        FilterChip(selected = amb == ambientSound, onClick = { onSelectAmbient(amb) }, label = { Text(amb.label, fontSize = 12.sp) })
+                                        FilterChip(selected = amb == ambientSound, onClick = { onSelectAmbient(amb) }, label = { Text(amb.label, fontSize = 11.sp) })
                                     }
                                 }
                                 ToggleRow("Night Light (Warm Dim)", nightLightEnabled, onToggleNightLight)
-                                Text("Road Speed: ${speedKmh.toInt()} km/h", color = Color.White, fontSize = 12.sp)
+                                Text("Road Speed: ${speedKmh.toInt()} km/h", color = Color.White, fontSize = 11.sp)
                                 Slider(value = speedKmh, onValueChange = onSpeedChange, valueRange = 0f..200f)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     TravelDirection.entries.forEach { dir ->
-                                        FilterChip(selected = dir == direction, onClick = { onDirectionChange(dir) }, label = { Text(dir.label, fontSize = 12.sp) })
+                                        FilterChip(selected = dir == direction, onClick = { onDirectionChange(dir) }, label = { Text(dir.label, fontSize = 11.sp) })
                                     }
                                 }
-                                Text("Rain / Snow: ${(weather * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
+                                Text("Rain / Snow: ${(weather * 100).toInt()}%", color = Color.White, fontSize = 11.sp)
                                 Slider(value = weather, onValueChange = onWeatherChange, valueRange = 0f..1f)
                                 ToggleRow("Headlights", headlights, onToggleHeadlights)
                             }
                         }
 
-                        HudTab.MODES -> {
-                            SectionCard("Stage Experience") {
-                                val modeSubtitles = mapOf(
-                                    StageMode.COMPANION to "Interactive holographic buddy",
-                                    StageMode.REAL_OBJECT to "Speed streaks + lower touch lock",
-                                    StageMode.FOCUS to "Calm desk timer & nap mode",
-                                    StageMode.MODEL_VIEWER to "Inspect custom 3D GLB models"
-                                )
-                                StageMode.entries.chunked(2).forEach { pair ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        HudTab.LIVE -> {
+                            // Smart Auto-Connect Status Card (Tailscale + LAN failover)
+                            SectionCard("MacBook Auto-Link (Tailscale + LAN)") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = when {
+                                                mcpConnected -> "Connected via $mcpRouteLabel"
+                                                mcpProbing -> "Probing Tailscale & Local LAN…"
+                                                else -> "Offline — tap Auto-Connect"
+                                            },
+                                            color = if (mcpConnected) ListenEmerald else if (mcpProbing) CyanGlow else AmberWarn,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = activeWsUrl.ifBlank { savedWsUrl },
+                                            color = MutedText,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { if (mcpConnected) onDisconnectMcp() else onQuickConnectToggle() },
+                                        shape = RoundedCornerShape(11.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (mcpConnected) Color(0xFF334155) else Color(0xFF059669)
+                                        )
                                     ) {
-                                        pair.forEach { m ->
-                                            val isSelected = m == activeMode
-                                            Surface(
-                                                onClick = { onSelectMode(m) },
-                                                shape = RoundedCornerShape(12.dp),
-                                                color = if (isSelected) Color(0xFF172B47) else Color(0xFF0A0F1A),
-                                                border = BorderStroke(
-                                                    width = if (isSelected) 1.5.dp else 1.dp,
-                                                    color = if (isSelected) CyanGlow else SubtleBorder
-                                                ),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Column(modifier = Modifier.padding(9.dp)) {
-                                                    Text(m.label, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    Text(modeSubtitles[m].orEmpty(), color = MutedText, fontSize = 10.sp)
-                                                }
-                                            }
-                                        }
+                                        Text(if (mcpConnected) "Disconnect" else "Auto-Connect", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                ToggleRow("Hands-Free Continuous Voice", handsFreeEnabled, onToggleHandsFree)
+                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    VoiceSource.entries.forEach { vs ->
+                                        FilterChip(selected = vs == voiceSource, onClick = { onSelectVoiceSource(vs) }, label = { Text(vs.label, fontSize = 11.sp) })
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    AiBackend.entries.forEach { b ->
+                                        FilterChip(selected = b == aiBackend, onClick = { onSelectAiBackend(b) }, label = { Text(b.label, fontSize = 11.sp) })
                                     }
                                 }
                             }
+
+                            // Desk Clock, Focus & Live Mac Controls
                             FlexDeskDashboardBar(
                                 focusRunning = focusRunning,
                                 focusSecondsLeft = focusSecondsLeft,
@@ -918,41 +873,33 @@ fun HoloHud(
                                 onResetFocus = onResetFocus,
                                 onMacAction = onMacQuickAction
                             )
-                            ToggleRow("25-Min Focus Mode (Nap / Wake)", focusRunning, onToggleFocus)
-                            ToggleRow("Lower-Half Touch Lockout", lowerLockout, onToggleLowerLockout)
-                        }
 
-                        HudTab.VOICE -> {
-                            SectionCard("Voice & MacBook MCP Link") {
-                                ToggleRow("Hands-Free Continuous Conversation", handsFreeEnabled, onToggleHandsFree)
-                                Text("Voice Source", color = MutedText, fontSize = 11.sp)
-                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    VoiceSource.entries.forEach { vs ->
-                                        FilterChip(selected = vs == voiceSource, onClick = { onSelectVoiceSource(vs) }, label = { Text(vs.label, fontSize = 12.sp) })
+                            SectionCard("Stage Mode") {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    StageMode.entries.forEach { m ->
+                                        SegmentedChoice(
+                                            label = m.label.substringBefore(" "),
+                                            selected = m == activeMode,
+                                            onClick = { onSelectMode(m) },
+                                            modifier = Modifier.weight(1f)
+                                        )
                                     }
                                 }
-                                Text("AI Backend", color = MutedText, fontSize = 11.sp)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    AiBackend.entries.forEach { b ->
-                                        FilterChip(selected = b == aiBackend, onClick = { onSelectAiBackend(b) }, label = { Text(b.label, fontSize = 12.sp) })
-                                    }
-                                }
+                                ToggleRow("Lower-Half Touch Lockout", lowerLockout, onToggleLowerLockout)
+                            }
+
+                            CollapsibleSection("Custom Server URL Override", showCustomUrl, { showCustomUrl = !showCustomUrl }) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     OutlinedTextField(value = wsUrl, onValueChange = { wsUrl = it }, singleLine = true, modifier = Modifier.weight(1f))
-                                    Button(onClick = { if (mcpConnected) onDisconnectMcp() else onConnectMcp(wsUrl) }) {
-                                        Text(if (mcpConnected) "Disconnect" else "Connect", fontSize = 12.sp)
+                                    Button(onClick = { onConnectMcp(wsUrl) }) {
+                                        Text("Save", fontSize = 11.sp)
                                     }
                                 }
-                                Text(
-                                    text = "Try saying: \"pure black\", \"switch to adult\", \"robot mode\", \"battery saver\", \"open Spotify\", \"MacBook status\", \"toss an orb\"",
-                                    color = MutedText,
-                                    fontSize = 11.sp
-                                )
                             }
                         }
 
-                        HudTab.HINGE -> {
-                            SectionCard("OTA App Updates (LAN & Tailscale)") {
+                        HudTab.SYSTEM -> {
+                            SectionCard("OTA App Updates (Tailscale & LAN)") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -960,12 +907,7 @@ fun HoloHud(
                                 ) {
                                     Text("Installed: $installedVersionLabel", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                     if (updateInfo.isNewer) {
-                                        Text(
-                                            text = "NEW v${updateInfo.versionName}",
-                                            color = ListenEmerald,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
+                                        Text("NEW v${updateInfo.versionName}", color = ListenEmerald, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                     }
                                 }
                                 Text(
@@ -981,78 +923,69 @@ fun HoloHud(
                                         modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
                                     )
                                 }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(
                                         onClick = onCheckUpdate,
                                         enabled = !updateBusy,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(11.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Check", fontSize = 12.sp)
+                                        Text("Check", fontSize = 11.sp)
                                     }
                                     Button(
                                         onClick = onInstallUpdate,
                                         enabled = updateInfo.available && !updateBusy,
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(11.dp),
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (updateInfo.isNewer) Color(0xFF059669) else Color(0xFF0E7490)
                                         ),
                                         modifier = Modifier.weight(1.4f)
                                     ) {
-                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(if (updateInfo.isNewer) "Update APK" else "Install Staged", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(if (updateInfo.isNewer) "Update APK" else "Install Staged", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
 
-                            SectionCard("Display & 3D Calibration") {
+                            SectionCard("Display & Telemetry (${hinge.angleDegrees.toInt()}° • ${liveFps} FPS)") {
                                 ToggleRow("True Full-Screen Immersive Mode", fullScreenEnabled, onToggleFullScreen)
                                 Button(
                                     onClick = onSendScreenReport,
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(11.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(6.dp))
-                                    Text("Report Screen Calibration to Mac", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Report Screen Calibration to Mac", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                 }
-                                Text(
-                                    text = "Sends exact Fold 8 pixels, DPI, hinge angle, split ratio, and eye coordinates to your Mac MCP server for precision 3D alignment.",
-                                    color = MutedText,
-                                    fontSize = 11.sp
-                                )
                             }
 
-                            SectionCard("Hinge Seam & Eye Tracking") {
-                                Text("50% Hinge Split Calibration: ${"%.1f".format(hinge.splitRatio * 100f)}%", color = Color.White, fontSize = 12.sp)
+                            CollapsibleSection("Advanced Hinge & Eye Tracking", showAdvancedHinge, { showAdvancedHinge = !showAdvancedHinge }) {
+                                Text("50% Hinge Split: ${"%.1f".format(hinge.splitRatio * 100f)}%", color = Color.White, fontSize = 11.sp)
                                 Slider(value = hinge.calibrationOffset, onValueChange = onCalibrationChange, valueRange = -0.02f..0.02f)
-                                Button(onClick = { showSeamGuide = !showSeamGuide }, shape = RoundedCornerShape(12.dp)) {
-                                    Text(if (showSeamGuide) "Hide Neon Seam Line" else "Show Neon Seam Line", fontSize = 12.sp)
+                                Button(onClick = { showSeamGuide = !showSeamGuide }, shape = RoundedCornerShape(11.dp)) {
+                                    Text(if (showSeamGuide) "Hide Neon Seam Line" else "Show Neon Seam Line", fontSize = 11.sp)
                                 }
-                                Text("Hinge Simulator (${hinge.simulatedAngle?.toInt()?.toString() ?: "Live Sensor"})", color = Color.White, fontSize = 12.sp)
+                                Text("Hinge Simulator (${hinge.simulatedAngle?.toInt()?.toString() ?: "Live Sensor"})", color = Color.White, fontSize = 11.sp)
                                 Slider(value = hinge.angleDegrees, onValueChange = { onSimAngleChange(it) }, valueRange = 85f..180f)
                                 if (hinge.simulatedAngle != null) {
-                                    Button(onClick = { onSimAngleChange(null) }, shape = RoundedCornerShape(12.dp)) {
-                                        Text("Reset to Live Hinge Sensor", fontSize = 12.sp)
+                                    Button(onClick = { onSimAngleChange(null) }, shape = RoundedCornerShape(11.dp)) {
+                                        Text("Reset to Live Hinge Sensor", fontSize = 11.sp)
                                     }
                                 }
-                                Text("Tracking Source & Preset", color = MutedText, fontSize = 11.sp)
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     TrackingSource.entries.forEach { src ->
-                                        FilterChip(selected = src == trackingSource, onClick = { onSelectTrackingSource(src) }, label = { Text(src.label, fontSize = 12.sp) })
+                                        FilterChip(selected = src == trackingSource, onClick = { onSelectTrackingSource(src) }, label = { Text(src.label, fontSize = 11.sp) })
                                     }
                                 }
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     TrackingPreset.entries.forEach { p ->
-                                        FilterChip(selected = p == trackingPreset, onClick = { onSelectPreset(p) }, label = { Text(p.label, fontSize = 12.sp) })
+                                        FilterChip(selected = p == trackingPreset, onClick = { onSelectPreset(p) }, label = { Text(p.label, fontSize = 11.sp) })
                                     }
                                 }
                             }
@@ -1060,6 +993,75 @@ fun HoloHud(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSection(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(GlassCardBg)
+            .border(1.dp, SubtleBorder, RoundedCornerShape(16.dp))
+            .animateContentSize()
+            .padding(11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggle),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title.uppercase(),
+                color = if (expanded) CyanGlow else MutedText,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 0.8.sp
+            )
+            Icon(
+                if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = title,
+                tint = if (expanded) CyanGlow else MutedText,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (expanded) content()
+    }
+}
+
+@Composable
+private fun CompactToggleChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(11.dp),
+        color = if (active) Color(0xFF172B47) else GlassSubBg,
+        border = BorderStroke(1.dp, if (active) CyanGlow else SubtleBorder),
+        modifier = modifier
+    ) {
+        Box(modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = if (active) CyanGlow else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1125,7 +1127,7 @@ private fun SegmentedChoice(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(11.dp),
-        color = if (selected) Color(0xFF172B47) else Color(0xFF0A0F1A),
+        color = if (selected) Color(0xFF172B47) else GlassSubBg,
         border = BorderStroke(
             width = if (selected) 1.5.dp else 1.dp,
             color = if (selected) CyanGlow else SubtleBorder
@@ -1186,7 +1188,7 @@ private fun FlexDeskDashboardBar(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             modifier = Modifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF0A0F1A))
+                .background(GlassSubBg)
                 .border(1.dp, if (focusRunning) CyanGlow.copy(alpha = 0.7f) else SubtleBorder, RoundedCornerShape(12.dp))
                 .padding(horizontal = 9.dp, vertical = 5.dp)
         ) {
@@ -1310,22 +1312,9 @@ private fun ActiveVoiceCapsule(
         Column(modifier = Modifier.weight(1f, fill = false)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(accent))
-                Text(
-                    text = headline,
-                    color = accent,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 1.0.sp
-                )
+                Text(headline, color = accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.0.sp)
             }
-            Text(
-                text = subtitle,
-                color = Color.White,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Text(subtitle, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         Row(
@@ -1338,13 +1327,7 @@ private fun ActiveVoiceCapsule(
                 val osc = abs(sin(wavePhase + i * 0.75f))
                 val energy = if (phase == VoicePhase.THINKING) 0.35f + 0.35f * osc else (0.18f + level * 0.85f) * (0.4f + 0.6f * osc)
                 val barDp = (5f + 18f * (energy * shape).coerceIn(0f, 1f)).dp
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .height(barDp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .background(accent)
-                )
+                Box(modifier = Modifier.width(3.dp).height(barDp).clip(RoundedCornerShape(3.dp)).background(accent))
             }
         }
 
@@ -1355,10 +1338,7 @@ private fun ActiveVoiceCapsule(
                 color = Color(0x33EF4444),
                 border = BorderStroke(1.dp, Color(0xAAEF4444))
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
                     Icon(Icons.Rounded.Stop, contentDescription = "Stop listening", tint = Color(0xFFFCA5A5), modifier = Modifier.size(13.dp))
                     Spacer(Modifier.width(3.dp))
                     Text("Stop", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -1396,7 +1376,7 @@ private fun ToggleRow(label: String, checked: Boolean, onCheckedChange: (Boolean
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0A0F1A))
+            .background(GlassSubBg)
             .padding(horizontal = 11.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

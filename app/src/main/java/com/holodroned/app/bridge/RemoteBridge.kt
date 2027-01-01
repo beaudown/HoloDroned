@@ -25,7 +25,10 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 data class MacTelemetry(
     val batteryPct: Int = -1,
@@ -44,6 +47,11 @@ data class ActionFeedback(
     val timestampMs: Long = 0L
 )
 
+/**
+ * v9.0 Smart Auto-Connect WebSocket Bridge:
+ * Probes pre-saved URL, Tailscale, Local LAN, and mDNS in parallel and immediately connects
+ * to whichever endpoint responds first — seamlessly failing over between LAN and Tailscale.
+ */
 class RemoteBridge(
     private val renderer: HoloRenderer,
     private val hingeController: HingeController,
@@ -60,18 +68,52 @@ class RemoteBridge(
     private val onRollDie: (Int) -> Unit = {},
     private val onFocusMacro: () -> Unit = {}
 ) {
+    companion object {
+        val DEFAULT_CANDIDATES = listOf(
+            "ws://100.80.216.88:8765",
+            "ws://192.168.12.244:8765",
+            "ws://Michaels-MBP.local:8765"
+        )
+
+        fun classifyRoute(wsUrl: String): String {
+            val host = wsUrl.trim()
+                .removePrefix("wss://")
+                .removePrefix("ws://")
+                .substringBefore("/")
+                .substringBefore(":")
+                .lowercase()
+            return when {
+                host.startsWith("100.") || host.endsWith(".ts.net") -> "Tailscale"
+                host.startsWith("192.168.") || host.startsWith("10.") || host.endsWith(".local") || host.endsWith(".lan") -> "LAN"
+                host == "127.0.0.1" || host == "localhost" -> "Local"
+                host.isBlank() -> "Offline"
+                else -> "Custom"
+            }
+        }
+    }
+
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
         .build()
+
+    private val probeClient = OkHttpClient.Builder()
+        .connectTimeout(2200, TimeUnit.MILLISECONDS)
+        .readTimeout(2200, TimeUnit.MILLISECONDS)
+        .build()
+
+    private val probeExecutor = Executors.newCachedThreadPool()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
-    private var targetUrl: String? = null
+    private var candidateUrls: List<String> = DEFAULT_CANDIDATES
     private var shouldReconnect: Boolean = false
     private var backoffMs: Long = 2000L
+    private val probeGeneration = AtomicInteger(0)
 
     private val reconnectRunnable = Runnable {
-        val url = targetUrl
-        if (shouldReconnect && !url.isNullOrBlank()) openSocket(url)
+        if (shouldReconnect && !_connected.value) {
+            probeAndConnect(candidateUrls)
+        }
     }
 
     private val clearFeedbackRunnable = Runnable {
@@ -80,6 +122,15 @@ class RemoteBridge(
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
+
+    private val _probing = MutableStateFlow(false)
+    val probing: StateFlow<Boolean> = _probing.asStateFlow()
+
+    private val _activeWsUrl = MutableStateFlow(DEFAULT_CANDIDATES.first())
+    val activeWsUrl: StateFlow<String> = _activeWsUrl.asStateFlow()
+
+    private val _activeRouteLabel = MutableStateFlow("Offline")
+    val activeRouteLabel: StateFlow<String> = _activeRouteLabel.asStateFlow()
 
     private val _lastReply = MutableStateFlow("")
     val lastReply: StateFlow<String> = _lastReply.asStateFlow()
@@ -91,34 +142,98 @@ class RemoteBridge(
     val actionFeedback: StateFlow<ActionFeedback?> = _actionFeedback.asStateFlow()
 
     fun connect(wsUrl: String) {
-        val clean = wsUrl.trim()
-        if (clean.isEmpty()) return
+        connectAuto(wsUrl)
+    }
+
+    fun connectAuto(preferredUrl: String = "", extraCandidates: List<String> = DEFAULT_CANDIDATES) {
+        val merged = buildList {
+            val cleanPref = preferredUrl.trim()
+            if (cleanPref.isNotEmpty()) add(cleanPref)
+            extraCandidates.forEach { c ->
+                val clean = c.trim()
+                if (clean.isNotEmpty() && none { it.equals(clean, ignoreCase = true) }) add(clean)
+            }
+        }
+        if (merged.isEmpty()) return
         mainHandler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "Reconnecting")
         socket = null
-        targetUrl = clean
+        candidateUrls = merged
         shouldReconnect = true
         backoffMs = 2000L
-        openSocket(clean)
+        probeAndConnect(merged)
+    }
+
+    fun ensureConnected(preferredUrl: String = "") {
+        if (_connected.value || _probing.value) return
+        connectAuto(preferredUrl.ifBlank { _activeWsUrl.value })
+    }
+
+    private fun probeAndConnect(urls: List<String>) {
+        val gen = probeGeneration.incrementAndGet()
+        _probing.value = true
+        _activeRouteLabel.value = "Probing…"
+        val winnerChosen = AtomicBoolean(false)
+        val remaining = AtomicInteger(urls.size)
+
+        urls.forEach { wsUrl ->
+            probeExecutor.execute {
+                val ok = runCatching {
+                    val base = AppUpdater.wsToHttpBase(wsUrl)
+                    val req = Request.Builder().url("$base/health").get().build()
+                    probeClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+
+                if (gen != probeGeneration.get()) return@execute
+
+                if (ok && winnerChosen.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        if (gen != probeGeneration.get() || !shouldReconnect) return@post
+                        _probing.value = false
+                        openSocket(wsUrl)
+                    }
+                    return@execute
+                }
+
+                if (remaining.decrementAndGet() == 0 && winnerChosen.compareAndSet(false, true)) {
+                    mainHandler.post {
+                        if (gen != probeGeneration.get() || !shouldReconnect) return@post
+                        _probing.value = false
+                        // Fall back to direct WebSocket attempt on first candidate, then cycle
+                        openSocket(urls.first())
+                    }
+                }
+            }
+        }
     }
 
     private fun openSocket(wsUrl: String) {
         val req = runCatching { Request.Builder().url(wsUrl).build() }.getOrNull() ?: return
+        _activeWsUrl.value = wsUrl
+        val route = classifyRoute(wsUrl)
+        socket?.close(1000, "Switching endpoint")
         socket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 backoffMs = 2000L
+                _probing.value = false
                 _connected.value = true
+                _activeWsUrl.value = wsUrl
+                _activeRouteLabel.value = route
                 sendState(webSocket)
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 mainHandler.post { handleCommand(webSocket, text) }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (socket !== webSocket) return
                 _connected.value = false
+                _activeRouteLabel.value = "Offline"
                 if (shouldReconnect && code != 1000) scheduleReconnect()
             }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (socket !== webSocket) return
                 _connected.value = false
+                _activeRouteLabel.value = "Offline"
                 if (shouldReconnect) scheduleReconnect()
             }
         })
@@ -127,16 +242,19 @@ class RemoteBridge(
     private fun scheduleReconnect() {
         mainHandler.removeCallbacks(reconnectRunnable)
         val delay = backoffMs
-        backoffMs = (backoffMs * 2L).coerceAtMost(16_000L)
+        backoffMs = (backoffMs * 2L).coerceAtMost(12_000L)
         mainHandler.postDelayed(reconnectRunnable, delay)
     }
 
     fun disconnect() {
         shouldReconnect = false
+        probeGeneration.incrementAndGet()
         mainHandler.removeCallbacks(reconnectRunnable)
         socket?.close(1000, "User disconnected")
         socket = null
+        _probing.value = false
         _connected.value = false
+        _activeRouteLabel.value = "Offline"
     }
 
     fun sendUserSpeech(transcript: String) {
@@ -148,7 +266,7 @@ class RemoteBridge(
         }
         if (!_connected.value || ws == null || !ws.send(payload.toString())) {
             renderer.brain.clearAct()
-            postActionFeedback("MacBook Offline", "Start MCP daemon on Mac", ok = false)
+            postActionFeedback("MacBook Offline", "Tap Connect to auto-link via Tailscale or LAN", ok = false)
             val fallback = "My MacBook link is offline right now."
             _lastReply.value = fallback
             voiceAudio.speak(fallback)
@@ -165,7 +283,7 @@ class RemoteBridge(
             put("arg", arg)
         }
         if (!_connected.value || ws == null || !ws.send(payload.toString())) {
-            postActionFeedback("MacBook Offline", "Start MCP daemon on Mac", ok = false)
+            postActionFeedback("MacBook Offline", "Tap Connect to auto-link", ok = false)
         }
     }
 
@@ -374,6 +492,7 @@ class RemoteBridge(
             put("split_ratio", hinge.splitRatio.toDouble())
             put("posture", hinge.presentation.name.lowercase())
             put("viewers", renderer.viewerTracker.activeViewerCount())
+            put("route", _activeRouteLabel.value.lowercase())
         }
         ws.send(payload.toString())
     }

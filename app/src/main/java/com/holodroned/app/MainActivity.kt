@@ -125,8 +125,8 @@ class MainActivity : ComponentActivity() {
     private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
-    private var installedVersionName by mutableStateOf("8.1.0")
-    private var installedVersionCode by mutableIntStateOf(81)
+    private var installedVersionName by mutableStateOf("9.0.0")
+    private var installedVersionCode by mutableIntStateOf(90)
     private var updateInfo by mutableStateOf(UpdateInfo())
     private var updateBusy by mutableStateOf(false)
     private var updateProgress by mutableFloatStateOf(0f)
@@ -173,13 +173,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun triggerUpdateCheck(url: String = savedWsUrl) {
+    private fun bestDaemonUrl(): String = remoteBridge.activeWsUrl.value.ifBlank { savedWsUrl }
+
+    private fun triggerUpdateCheck(url: String = bestDaemonUrl()) {
         if (updateBusy) return
         updateBusy = true
         updateProgress = 0.15f
         updateProgressLabel = "Checking daemon for updates..."
         lifecycleScope.launch {
-            updateInfo = AppUpdater.checkForUpdate(url, installedVersionCode, installedVersionName)
+            val candidates = listOf(url, savedWsUrl) + RemoteBridge.DEFAULT_CANDIDATES
+            var result = UpdateInfo(statusMessage = "Could not reach daemon over Tailscale or LAN")
+            for (cand in candidates.distinct().filter { it.isNotBlank() }) {
+                val res = AppUpdater.checkForUpdate(cand, installedVersionCode, installedVersionName)
+                result = res
+                if (res.available || !res.statusMessage.startsWith("Could not reach")) break
+            }
+            updateInfo = result
             updateBusy = false
             updateProgress = 0f
             updateProgressLabel = ""
@@ -194,7 +203,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val (_, msg) = AppUpdater.downloadAndInstall(
                 context = this@MainActivity,
-                serverUrl = savedWsUrl,
+                serverUrl = bestDaemonUrl(),
                 expectedSha256 = updateInfo.sha256
             ) { pct, label ->
                 runOnUiThread {
@@ -372,8 +381,9 @@ class MainActivity : ComponentActivity() {
             voiceAudio.handsFreeEnabled = restoredHandsFree
             flexDashboardEnabled = restoredFlex
             savedWsUrl = restoredUrl
-            remoteBridge.connect(restoredUrl)
-            updateInfo = AppUpdater.checkForUpdate(restoredUrl, installedVersionCode, installedVersionName)
+            remoteBridge.connectAuto(restoredUrl)
+            delay(900L)
+            triggerUpdateCheck(bestDaemonUrl())
         }
 
         surfaceView.setOnTouchListener { v, ev ->
@@ -415,6 +425,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             val hinge by hingeController.state.collectAsState()
             val mcpConnected by remoteBridge.connected.collectAsState()
+            val mcpProbing by remoteBridge.probing.collectAsState()
+            val activeWsUrl by remoteBridge.activeWsUrl.collectAsState()
+            val mcpRouteLabel by remoteBridge.activeRouteLabel.collectAsState()
             val lastReply by remoteBridge.lastReply.collectAsState()
             val macTelemetry by remoteBridge.macTelemetry.collectAsState()
             val actionFeedback by remoteBridge.actionFeedback.collectAsState()
@@ -450,6 +463,9 @@ class MainActivity : ComponentActivity() {
                         fullScreenEnabled = fullScreenEnabled,
                         liveFps = liveFps,
                         savedWsUrl = savedWsUrl,
+                        activeWsUrl = activeWsUrl,
+                        mcpProbing = mcpProbing,
+                        mcpRouteLabel = mcpRouteLabel,
                         duetEnabled = duetEnabled,
                         turntableEnabled = turntableEnabled,
                         nightLightEnabled = nightLightEnabled,
@@ -531,10 +547,10 @@ class MainActivity : ComponentActivity() {
                             saveBoolPref(KEY_FULLSCREEN, it)
                         },
                         onQuickConnectToggle = {
-                            if (mcpConnected) remoteBridge.disconnect() else remoteBridge.connect(savedWsUrl)
+                            if (mcpConnected) remoteBridge.disconnect() else remoteBridge.connectAuto(savedWsUrl)
                         },
                         onSendScreenReport = { remoteBridge.sendScreenReport() },
-                        onCheckUpdate = { triggerUpdateCheck(savedWsUrl) },
+                        onCheckUpdate = { triggerUpdateCheck(bestDaemonUrl()) },
                         onInstallUpdate = { triggerUpdateInstall() },
                         onToggleDuet = { duetEnabled = it; renderer.setDuet(it) },
                         onToggleTurntable = { turntableEnabled = it; renderer.turntableEnabled = it },
@@ -586,7 +602,7 @@ class MainActivity : ComponentActivity() {
                         onConnectMcp = {
                             savedWsUrl = it
                             savePref(KEY_WS_URL, it)
-                            remoteBridge.connect(it)
+                            remoteBridge.connectAuto(it)
                         },
                         onDisconnectMcp = { remoteBridge.disconnect() },
                         onCalibrationChange = { hingeController.setCalibrationOffset(it) },
@@ -627,6 +643,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         applyFullScreen(fullScreenEnabled)
         hingeController.start(); motionFallback.start(); renderer.start(); voiceAudio.resumeAmbient()
+        remoteBridge.ensureConnected(savedWsUrl)
     }
 
     override fun onPause() {
