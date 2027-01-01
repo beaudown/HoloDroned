@@ -23,12 +23,13 @@ import kotlinx.coroutines.launch
 private val Context.calibrationStore by preferencesDataStore(name = "holodroned_calibration")
 
 data class HingeState(
-    val angleDegrees: Float = 115f,
+    val angleDegrees: Float = 180f,
     val splitRatio: Float = 0.50f,
     val calibrationOffset: Float = 0f,
     val isHorizontalHinge: Boolean = true,
     val hasFoldingFeature: Boolean = false,
-    val presentation: Presentation = Presentation.STAGE,
+    val isHalfOpened: Boolean = false,
+    val presentation: Presentation = Presentation.FLAT_NORMAL,
     val simulatedAngle: Float? = null
 )
 
@@ -39,8 +40,10 @@ class HingeController(
 
     companion object {
         private val KEY_SPLIT_OFFSET = floatPreferencesKey("hinge_split_offset")
-        const val WELL_ENTER_DEG = 172f
-        const val STAGE_REENTER_DEG = 162f
+        /** Unfolding to >= 165 deg transitions smoothly to Normal Flat mode (no 3D off-axis effect). */
+        const val FLAT_ENTER_DEG = 165f
+        /** Folding to <= 156 deg re-enters dual-plane 3D Holo Stage mode (hysteresis prevents flicker). */
+        const val STAGE_REENTER_DEG = 156f
     }
 
     private val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -49,15 +52,17 @@ class HingeController(
     private val _state = MutableStateFlow(HingeState())
     val state: StateFlow<HingeState> = _state.asStateFlow()
 
-    private var smoothedAngle = 115f
+    private var smoothedAngle = 180f
+    private var hasSensorSample = false
     private var rawSplitRatio = 0.50f
-    private var deviceIsFlat = false
+    private var deviceIsFlat = true
+    private var featureHalfOpened = false
 
     fun start() {
         scope.launch {
             val prefs = activity.calibrationStore.data.first()
             val saved = (prefs[KEY_SPLIT_OFFSET] ?: 0f).coerceIn(-0.02f, 0.02f)
-            updateSplit(rawSplitRatio, saved, _state.value.isHorizontalHinge, _state.value.hasFoldingFeature)
+            updateSplit(rawSplitRatio, saved, _state.value.isHorizontalHinge, _state.value.hasFoldingFeature, featureHalfOpened)
         }
         hingeSensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
         observeFoldingFeature()
@@ -67,7 +72,7 @@ class HingeController(
 
     fun setCalibrationOffset(offset: Float) {
         val clamped = offset.coerceIn(-0.02f, 0.02f)
-        updateSplit(rawSplitRatio, clamped, _state.value.isHorizontalHinge, _state.value.hasFoldingFeature)
+        updateSplit(rawSplitRatio, clamped, _state.value.isHorizontalHinge, _state.value.hasFoldingFeature, featureHalfOpened)
         scope.launch { activity.calibrationStore.edit { it[KEY_SPLIT_OFFSET] = clamped } }
     }
 
@@ -76,14 +81,15 @@ class HingeController(
         _state.value = _state.value.copy(
             simulatedAngle = angleDeg,
             angleDegrees = nextAngle,
-            presentation = resolvePresentation(nextAngle, _state.value.presentation)
+            presentation = resolvePresentation(nextAngle, _state.value.presentation, angleDeg != null)
         )
     }
 
     fun updateFlatOrientation(isFlat: Boolean) {
         deviceIsFlat = isFlat
-        val angle = _state.value.simulatedAngle ?: smoothedAngle
-        _state.value = _state.value.copy(presentation = resolvePresentation(angle, _state.value.presentation))
+        val s = _state.value
+        val angle = s.simulatedAngle ?: smoothedAngle
+        _state.value = s.copy(presentation = resolvePresentation(angle, s.presentation, s.simulatedAngle != null))
     }
 
     private fun observeFoldingFeature() {
@@ -100,38 +106,87 @@ class HingeController(
                         else 0.50f
                     } else 0.50f
                     rawSplitRatio = ratio
-                    updateSplit(ratio, _state.value.calibrationOffset, isHorizontal, feature != null)
+                    featureHalfOpened = feature?.state == FoldingFeature.State.HALF_OPENED
+                    if (!hasSensorSample) {
+                        smoothedAngle = if (featureHalfOpened) 118f else 180f
+                    }
+                    updateSplit(ratio, _state.value.calibrationOffset, isHorizontal, feature != null, featureHalfOpened)
                 }
         }
     }
 
-    private fun updateSplit(raw: Float, offset: Float, isHorizontal: Boolean, hasFeature: Boolean) {
-        _state.value = _state.value.copy(
+    private fun updateSplit(
+        raw: Float,
+        offset: Float,
+        isHorizontal: Boolean,
+        hasFeature: Boolean,
+        halfOpened: Boolean
+    ) {
+        val s = _state.value
+        val angle = s.simulatedAngle ?: smoothedAngle
+        val nextPres = resolvePresentation(
+            angleDeg = angle,
+            current = s.presentation,
+            isSimulated = s.simulatedAngle != null,
+            hasFeatureOverride = hasFeature,
+            halfOpenedOverride = halfOpened
+        )
+        _state.value = s.copy(
+            angleDegrees = angle,
             splitRatio = (raw + offset).coerceIn(0.45f, 0.55f),
             calibrationOffset = offset,
             isHorizontalHinge = isHorizontal,
-            hasFoldingFeature = hasFeature
+            hasFoldingFeature = hasFeature,
+            isHalfOpened = halfOpened,
+            presentation = nextPres
         )
     }
 
-    private fun resolvePresentation(angleDeg: Float, current: Presentation): Presentation {
-        if (!_state.value.hasFoldingFeature && _state.value.simulatedAngle == null) {
-            return if (deviceIsFlat) Presentation.WELL else Presentation.DIORAMA
+    private fun resolvePresentation(
+        angleDeg: Float,
+        current: Presentation,
+        isSimulated: Boolean,
+        hasFeatureOverride: Boolean = _state.value.hasFoldingFeature,
+        halfOpenedOverride: Boolean = featureHalfOpened
+    ): Presentation {
+        // Explicit simulator slider always takes priority for testing
+        if (isSimulated) {
+            return when {
+                angleDeg >= FLAT_ENTER_DEG -> Presentation.FLAT_NORMAL
+                current == Presentation.FLAT_NORMAL && angleDeg > STAGE_REENTER_DEG -> Presentation.FLAT_NORMAL
+                else -> Presentation.STAGE
+            }
         }
-        return when {
-            angleDeg >= WELL_ENTER_DEG -> if (deviceIsFlat || angleDeg >= 175f) Presentation.WELL else Presentation.DIORAMA
-            current != Presentation.STAGE && angleDeg > STAGE_REENTER_DEG -> current
-            else -> Presentation.STAGE
+        // Single flat screen / cover display -> always clean Normal mode
+        if (!hasFeatureOverride && !hasSensorSample) {
+            return Presentation.FLAT_NORMAL
         }
+        // Hardware hinge sensor present -> smooth hysteresis between Normal Flat and 3D Holo Stage
+        if (hasSensorSample) {
+            return when {
+                angleDeg >= FLAT_ENTER_DEG -> Presentation.FLAT_NORMAL
+                current == Presentation.FLAT_NORMAL && angleDeg > STAGE_REENTER_DEG -> Presentation.FLAT_NORMAL
+                else -> Presentation.STAGE
+            }
+        }
+        // Fallback to Android Jetpack WindowManager FoldingFeature state
+        return if (halfOpenedOverride) Presentation.STAGE else Presentation.FLAT_NORMAL
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type == Sensor.TYPE_HINGE_ANGLE) {
-            smoothedAngle += 0.2f * (event.values[0] - smoothedAngle)
-            if (_state.value.simulatedAngle == null) {
-                _state.value = _state.value.copy(
+            val raw = event.values[0].coerceIn(0f, 180f)
+            smoothedAngle = if (!hasSensorSample) {
+                hasSensorSample = true
+                raw
+            } else {
+                smoothedAngle + 0.24f * (raw - smoothedAngle)
+            }
+            val s = _state.value
+            if (s.simulatedAngle == null) {
+                _state.value = s.copy(
                     angleDegrees = smoothedAngle,
-                    presentation = resolvePresentation(smoothedAngle, _state.value.presentation)
+                    presentation = resolvePresentation(smoothedAngle, s.presentation, isSimulated = false)
                 )
             }
         }

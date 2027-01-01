@@ -110,7 +110,7 @@ object OffAxis {
     }
 }
 
-enum class Presentation { STAGE, WELL, DIORAMA }
+enum class Presentation { STAGE, FLAT_NORMAL }
 
 data class StageSurfaces(
     val presentation: Presentation,

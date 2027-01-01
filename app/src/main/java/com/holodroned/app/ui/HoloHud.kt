@@ -6,6 +6,7 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -105,6 +107,7 @@ import com.holodroned.app.bridge.UpdateInfo
 import com.holodroned.app.core.DanceStyle
 import com.holodroned.app.core.Emotion
 import com.holodroned.app.core.MotionStyle
+import com.holodroned.app.core.Presentation
 import com.holodroned.app.core.TrackingPreset
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeState
@@ -237,7 +240,8 @@ fun HoloHud(
     onCalibrationChange: (Float) -> Unit,
     onSimAngleChange: (Float?) -> Unit,
     onSelectPreset: (TrackingPreset) -> Unit,
-    onSelectTrackingSource: (TrackingSource) -> Unit
+    onSelectTrackingSource: (TrackingSource) -> Unit,
+    onRecenterView: () -> Unit
 ) {
     var showDrawer by remember { mutableStateOf(false) }
     var hudHidden by remember { mutableStateOf(false) }
@@ -253,6 +257,12 @@ fun HoloHud(
     val castIdx = castList.indexOf(activeCast)
     val isVoiceActive = voicePhase != VoicePhase.IDLE
     val isPureBlack = stageTheme == StageTheme.PURE_BLACK
+    val isFlatNormal = hinge.presentation == Presentation.FLAT_NORMAL
+    val drawerHeightFraction by animateFloatAsState(
+        targetValue = if (isFlatNormal) 0.78f else 0.46f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "drawer_height"
+    )
 
     val rootMod = if (fullScreenEnabled) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding()
 
@@ -365,6 +375,38 @@ fun HoloHud(
                     Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(connColor))
                     Text(connLabel, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 }
+
+                // Reactive Posture Pill (Normal Flat vs 3D Holo Fold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isFlatNormal) Color(0x2238BDF8) else Color(0x24A855F7))
+                        .border(
+                            1.dp,
+                            if (isFlatNormal) CyanGlow.copy(alpha = 0.5f) else ThinkViolet.copy(alpha = 0.65f),
+                            RoundedCornerShape(16.dp)
+                        )
+                        .clickable { onSimAngleChange(if (isFlatNormal) 115f else 180f) }
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (isFlatNormal) "Normal" else "3D Holo",
+                        color = if (isFlatNormal) CyanGlow else Color(0xFFD8B4FE),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                // 1-Tap Gimbal Spatial Re-Center
+                StripIconButton(
+                    icon = Icons.Rounded.MyLocation,
+                    contentDescription = "Reset View / Re-center Gimbal",
+                    active = false,
+                    activeColor = CyanGlow,
+                    onClick = onRecenterView
+                )
 
                 StripIconButton(
                     icon = Icons.Rounded.DarkMode,
@@ -522,7 +564,7 @@ fun HoloHud(
             exit = fadeOut(tween(150)) + slideOutVertically(tween(170)) { -it / 4 },
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.46f)
+                .fillMaxHeight(drawerHeightFraction)
                 .padding(top = 48.dp, start = 12.dp, end = 12.dp)
                 .align(Alignment.TopCenter)
         ) {
@@ -951,17 +993,29 @@ fun HoloHud(
                                 }
                             }
 
-                            SectionCard("Display & Telemetry (${hinge.angleDegrees.toInt()}° • ${liveFps} FPS)") {
+                            SectionCard("Display & Telemetry (${if (isFlatNormal) "Normal" else "3D Holo"} • ${hinge.angleDegrees.toInt()}° • ${liveFps} FPS)") {
                                 ToggleRow("True Full-Screen Immersive Mode", fullScreenEnabled, onToggleFullScreen)
-                                Button(
-                                    onClick = onSendScreenReport,
-                                    shape = RoundedCornerShape(11.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Report Screen Calibration to Mac", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = onRecenterView,
+                                        shape = RoundedCornerShape(11.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E293B)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Reset View", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    }
+                                    Button(
+                                        onClick = onSendScreenReport,
+                                        shape = RoundedCornerShape(11.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
+                                        modifier = Modifier.weight(1.2f)
+                                    ) {
+                                        Icon(Icons.Rounded.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Report to Mac", fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                    }
                                 }
                             }
 
@@ -990,6 +1044,122 @@ fun HoloHud(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Reactive Flat-Mode Bottom Companion Dock (auto-hides when folded into 3D Holo Stage)
+        AnimatedVisibility(
+            visible = isFlatNormal && !showDrawer && !hudHidden,
+            enter = fadeIn(tween(240)) + slideInVertically(
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy)
+            ) { it / 2 },
+            exit = fadeOut(tween(170)) + slideOutVertically(tween(200)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp, start = 14.dp, end = 14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(GlassStripBg)
+                    .border(1.dp, GlassBorder, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(if (mcpConnected) ListenEmerald else AmberWarn)
+                        )
+                        Text(
+                            text = activeCast.displayName.substringBefore(" ("),
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (mcpConnected) "• $mcpRouteLabel" else "• Offline",
+                            color = if (mcpConnected) ListenEmerald else MutedText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = if (mcpConnected && macTelemetry.batteryPct >= 0) {
+                            "Mac ${macTelemetry.batteryPct}% • ${macTelemetry.frontApp} • Vol ${if (macTelemetry.muted) "Mute" else "${macTelemetry.volumePct}%"}"
+                        } else if (mcpConnected) {
+                            "MacBook Linked • Drag to orbit, tap to interact"
+                        } else {
+                            "Normal View • Fold screen to enter 3D Holo Stage"
+                        },
+                        color = MutedText,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    if (mcpConnected) {
+                        StripIconButton(
+                            icon = Icons.Rounded.VolumeDown,
+                            contentDescription = "Mac Volume Down",
+                            active = false,
+                            activeColor = CyanGlow,
+                            onClick = { onMacQuickAction("volume", "down") }
+                        )
+                        StripIconButton(
+                            icon = Icons.Rounded.PlayArrow,
+                            contentDescription = "Mac Play Pause",
+                            active = false,
+                            activeColor = ListenEmerald,
+                            onClick = { onMacQuickAction("media", "play_pause") }
+                        )
+                        StripIconButton(
+                            icon = Icons.Rounded.VolumeUp,
+                            contentDescription = "Mac Volume Up",
+                            active = false,
+                            activeColor = CyanGlow,
+                            onClick = { onMacQuickAction("volume", "up") }
+                        )
+                    }
+                    StripIconButton(
+                        icon = Icons.Rounded.MyLocation,
+                        contentDescription = "Re-center View",
+                        active = false,
+                        activeColor = CyanGlow,
+                        onClick = onRecenterView
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (voicePhase == VoicePhase.LISTENING) Color(0xFF059669) else Color(0xFF2563EB))
+                            .clickable { if (voicePhase == VoicePhase.LISTENING) onStopListening() else onPushToTalk() }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(
+                            if (voicePhase == VoicePhase.LISTENING) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                            contentDescription = "Talk",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (voicePhase == VoicePhase.LISTENING) "Stop" else "Talk",
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }

@@ -63,7 +63,9 @@ import com.holodroned.app.ui.HoloHud
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import com.holodroned.app.core.Presentation
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.hypot
 
 private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
@@ -387,7 +389,9 @@ class MainActivity : ComponentActivity() {
         }
 
         surfaceView.setOnTouchListener { v, ev ->
-            if (lowerLockout && ev.y > v.height * hingeController.state.value.splitRatio) {
+            val currentHinge = hingeController.state.value
+            val isFlatNormal = currentHinge.presentation == Presentation.FLAT_NORMAL
+            if (!isFlatNormal && lowerLockout && ev.y > v.height * currentHinge.splitRatio) {
                 return@setOnTouchListener true
             }
             when (ev.action) {
@@ -396,17 +400,29 @@ class MainActivity : ComponentActivity() {
                     lastTouchX = ev.x; lastTouchY = ev.y
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (trackingSource == TrackingSource.DRAG) {
-                        renderer.dragYaw += (ev.x - lastTouchX) * 0.006f
-                        renderer.dragPitch = (renderer.dragPitch - (ev.y - lastTouchY) * 0.002f).coerceIn(0.05f, 0.55f)
+                    val stepX = ev.x - lastTouchX
+                    val stepY = ev.y - lastTouchY
+                    if (isFlatNormal) {
+                        renderer.flatOrbitYaw = (renderer.flatOrbitYaw - stepX * 0.0045f).coerceIn(-0.95f, 0.95f)
+                        lastTouchX = ev.x; lastTouchY = ev.y
+                    } else if (trackingSource == TrackingSource.DRAG) {
+                        renderer.dragYaw += stepX * 0.006f
+                        renderer.dragPitch = (renderer.dragPitch - stepY * 0.002f).coerceIn(0.05f, 0.55f)
                         lastTouchX = ev.x; lastTouchY = ev.y
                     }
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (trackingSource != TrackingSource.DRAG) {
-                        val dx = ev.x - downTouchX
-                        val dy = ev.y - downTouchY
-                        if (hypot(dx.toDouble(), dy.toDouble()) > 90.0) {
+                    val dx = ev.x - downTouchX
+                    val dy = ev.y - downTouchY
+                    val dist = hypot(dx.toDouble(), dy.toDouble())
+                    if (isFlatNormal) {
+                        if (dist < 36.0) {
+                            renderer.onStageTapped()
+                        } else if (abs(dy) > abs(dx) * 1.35f && dist > 100.0) {
+                            renderer.tossHoloOrb(dx * 0.00045f, dy * 0.00035f)
+                        }
+                    } else if (trackingSource != TrackingSource.DRAG) {
+                        if (dist > 90.0) {
                             renderer.tossHoloOrb(dx * 0.00045f, dy * 0.00035f)
                         } else {
                             renderer.onStageTapped()
@@ -548,6 +564,10 @@ class MainActivity : ComponentActivity() {
                         },
                         onQuickConnectToggle = {
                             if (mcpConnected) remoteBridge.disconnect() else remoteBridge.connectAuto(savedWsUrl)
+                        },
+                        onRecenterView = {
+                            motionFallback.recenter()
+                            renderer.recenterView()
                         },
                         onSendScreenReport = { remoteBridge.sendScreenReport() },
                         onCheckUpdate = { triggerUpdateCheck(bestDaemonUrl()) },

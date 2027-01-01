@@ -26,6 +26,11 @@ class MotionFallback(
     fun start() { gravitySensor?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) } }
     fun stop() { sensorManager.unregisterListener(this) }
 
+    /** Gimbal-style spatial re-zero: locks the device's current orientation as the neutral center. */
+    fun recenter() {
+        gravity?.let { baseline = it.normalized() }
+    }
+
     fun tiltEye(neutral: Vec3): Vec3 {
         val g = gravity ?: return neutral
         val b = baseline ?: return neutral

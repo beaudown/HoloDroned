@@ -49,6 +49,7 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -194,6 +195,11 @@ class HoloRenderer(
     @Volatile var focusTimerRunning: Boolean = false
     @Volatile var dragYaw: Float = 0f
     @Volatile var dragPitch: Float = 0.25f
+    @Volatile var flatOrbitYaw: Float = 0f
+    private var smoothFlatDist: Float = 0.235f
+    private var smoothFlatTargetY: Float = 0.044f
+    private var smoothFlatCamY: Float = 0.072f
+    private var smoothFlatYaw: Float = 0f
 
     @Volatile private var qualityDirty: Boolean = true
     private var appliedQuality: GraphicsQuality = GraphicsQuality.BALANCED
@@ -844,6 +850,18 @@ class HoloRenderer(
         voiceAudio.playKnock(if (heavy) 0.9f else 0.5f)
     }
 
+    /** Gimbal-style view reset: re-zeros camera orbit, drag angles, turntable, and companion facing. */
+    fun recenterView() {
+        flatOrbitYaw = 0f
+        dragYaw = 0f
+        dragPitch = 0.25f
+        turntableAngle = 0f
+        brain.facing = 0f
+        partnerBrain.facing = 0f
+        causticFlash = 0.85f
+        triggerKnockHaptic(false)
+    }
+
     fun onStageTapped() {
         if (stageMode == StageMode.REAL_OBJECT && lowerTouchLockout) return
         val tSec = System.nanoTime() / 1e9
@@ -1044,10 +1062,40 @@ class HoloRenderer(
             renderer.render(upperView)
             renderer.render(lowerView)
         } else {
+            // Normal Flat Mode: clean, centered standard perspective camera (no 3D off-axis parallax skew)
+            lastSplitPx = 0
             lowerView.viewport = Viewport(0, 0, wPx, hPx)
-            val camL = OffAxis.compute(surfaces.lower, eye)
-            lowerCamera.setCustomProjection(camL.projection, OffAxis.DEFAULT_NEAR, OffAxis.DEFAULT_FAR)
-            lowerCamera.setModelMatrix(camL.modelMatrix)
+            val aspect = wPx.toDouble() / hPx.toDouble().coerceAtLeast(1.0)
+            val fovDeg = if (aspect < 0.85) 42.0 else 35.0
+            lowerCamera.setProjection(fovDeg, aspect, 0.01, 4.0, Camera.Fov.VERTICAL)
+
+            val baseTargetY = when (bodyStyle) {
+                BodyStyle.ADULT -> 0.056f
+                BodyStyle.CHIBI -> 0.044f
+                BodyStyle.BOXY -> 0.048f
+            }
+            val baseDist = when (bodyStyle) {
+                BodyStyle.ADULT -> 0.270f
+                BodyStyle.CHIBI -> 0.230f
+                BodyStyle.BOXY -> 0.242f
+            } * (if (duetEnabled) 1.24f else 1.0f) * (if (aspect < 0.85) 1.12f else 1.0f)
+            val baseCamY = baseTargetY + 0.026f
+
+            val damp = 1f - exp(-9.0f * dt)
+            smoothFlatDist += (baseDist - smoothFlatDist) * damp
+            smoothFlatTargetY += (baseTargetY - smoothFlatTargetY) * damp
+            smoothFlatCamY += (baseCamY - smoothFlatCamY) * damp
+            smoothFlatYaw += (flatOrbitYaw.coerceIn(-0.95f, 0.95f) - smoothFlatYaw) * damp
+
+            val centerZ = 0.034
+            val eyeX = sin(smoothFlatYaw.toDouble()) * smoothFlatDist.toDouble()
+            val eyeY = smoothFlatCamY.toDouble()
+            val eyeZ = centerZ + cos(smoothFlatYaw.toDouble()) * smoothFlatDist.toDouble()
+            lowerCamera.lookAt(
+                eyeX, eyeY, eyeZ,
+                0.0, smoothFlatTargetY.toDouble(), centerZ,
+                0.0, 1.0, 0.0
+            )
             renderer.render(lowerView)
         }
         renderer.endFrame()
