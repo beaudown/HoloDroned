@@ -523,8 +523,8 @@ class Brain(seed: Long = 7L) {
         raw.headPitch += relPitch
 
         // Eye-leads-head ocular gaze offset (eyes snap immediately toward target & saccade)
-        raw.eyeGazeX = (relYaw * 0.75f + (relYaw - headYaw.x) * 1.15f).coerceIn(-1f, 1f)
-        raw.eyeGazeY = (relPitch * 0.65f + (relPitch - headPitch.x) * 1.0f).coerceIn(-1f, 1f)
+        raw.eyeGazeX = (relYaw * 0.75f + (relYaw - outPose.headYaw) * 1.15f).coerceIn(-1f, 1f)
+        raw.eyeGazeY = (relPitch * 0.65f + (relPitch - outPose.headPitch) * 1.0f).coerceIn(-1f, 1f)
 
         if (!isRobot) {
             raw.twist += relYaw * 0.20f
