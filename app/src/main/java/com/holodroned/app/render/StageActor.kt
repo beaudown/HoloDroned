@@ -39,7 +39,9 @@ enum class CastMember(
     KAIRO("Kairo (Mecha)", DanceStyle.ROBOT, 0.95f, floatArrayOf(0.18f, 0.23f, 0.34f), floatArrayOf(0.12f, 0.82f, 1.0f), isNew = true),
     NYX("Nyx (Cyber Cat)", DanceStyle.SWAY, 1.28f, floatArrayOf(0.22f, 0.16f, 0.32f), floatArrayOf(1.0f, 0.24f, 0.78f), isNew = true),
     SOLA("Sola (Valkyrie)", DanceStyle.FLOAT, 1.18f, floatArrayOf(0.97f, 0.95f, 0.90f), floatArrayOf(1.0f, 0.80f, 0.24f), isNew = true),
-    VEX("Vex (Samurai)", DanceStyle.SPIN, 0.88f, floatArrayOf(0.68f, 0.14f, 0.20f), floatArrayOf(1.0f, 0.74f, 0.22f), isNew = true)
+    VEX("Vex (Samurai)", DanceStyle.SPIN, 0.88f, floatArrayOf(0.68f, 0.14f, 0.20f), floatArrayOf(1.0f, 0.74f, 0.22f), isNew = true),
+    ORION("Orion (Transformer)", DanceStyle.ROBOT, 0.82f, floatArrayOf(0.84f, 0.14f, 0.18f), floatArrayOf(0.14f, 0.62f, 1.0f), isNew = true),
+    PIKA("Pika (Spark)", DanceStyle.BOUNCE, 1.48f, floatArrayOf(1.0f, 0.84f, 0.12f), floatArrayOf(1.0f, 0.22f, 0.24f), isNew = true)
 }
 
 interface StageActor {
@@ -487,6 +489,27 @@ class ProceduralPuppetActor(
                 attachMesh(bodyEntity, trimMat, MeshKind.CAPSULE, 0.02f * hScale, torsoMidY + 0.02f, torsoBackZ - 0.025f, 0.032f * hScale, 0.44f * hScale, 0.032f * hScale, rzDeg = -32f)
                 attachMesh(bodyEntity, glowMat, MeshKind.CAPSULE, 0.13f * hScale, torsoMidY + 0.18f, torsoBackZ - 0.025f, 0.038f * hScale, 0.10f * hScale, 0.038f * hScale, rzDeg = -32f, castShadows = false)
             }
+            CastMember.ORION -> {
+                // Transforming Cyber-Commander: Helmet ear antennae + center crest + twin shoulder smokestacks + dual chest windshield plates
+                attachMesh(headEntity, glowMat, MeshKind.BLADE, 0f, headTopY + 0.048f * hScale, 0.04f * hScale, 0.034f * hScale, 0.12f * hScale, 0.085f * hScale, castShadows = false)
+                attachMesh(headEntity, trimMat, MeshKind.CAPSULE, -0.155f * hScale, headTopY - 0.02f * hScale, 0f, 0.026f * hScale, 0.165f * hScale, 0.028f * hScale)
+                attachMesh(headEntity, trimMat, MeshKind.CAPSULE, 0.155f * hScale, headTopY - 0.02f * hScale, 0f, 0.026f * hScale, 0.165f * hScale, 0.028f * hScale)
+                attachMesh(armPlusEntity, trimMat, MeshKind.CYLINDER, 0.032f * hScale, 0.085f * hScale, -0.015f * hScale, 0.032f * hScale, 0.21f * hScale, 0.032f * hScale)
+                attachMesh(armMinusEntity, trimMat, MeshKind.CYLINDER, -0.032f * hScale, 0.085f * hScale, -0.015f * hScale, 0.032f * hScale, 0.21f * hScale, 0.032f * hScale)
+                attachMesh(bodyEntity, glowMat, MeshKind.ROUNDED_BOX, -0.056f * hScale, torsoMidY + 0.055f, -torsoBackZ - 0.01f, 0.072f * hScale, 0.078f * hScale, 0.025f * hScale, castShadows = false)
+                attachMesh(bodyEntity, glowMat, MeshKind.ROUNDED_BOX, 0.056f * hScale, torsoMidY + 0.055f, -torsoBackZ - 0.01f, 0.072f * hScale, 0.078f * hScale, 0.025f * hScale, castShadows = false)
+            }
+            CastMember.PIKA -> {
+                // Electric Pocket-Creature: Tall black-tipped ears + glowing crimson cheek sparks + zigzag lightning-bolt tail
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, -0.105f * hScale, headTopY + 0.068f * hScale, 0f, 0.052f * hScale, 0.21f * hScale, 0.048f * hScale, rzDeg = 24f)
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, 0.105f * hScale, headTopY + 0.068f * hScale, 0f, 0.052f * hScale, 0.21f * hScale, 0.048f * hScale, rzDeg = -24f)
+                attachMesh(headEntity, trimMat, MeshKind.BLADE, -0.142f * hScale, headTopY + 0.148f * hScale, 0f, 0.050f * hScale, 0.085f * hScale, 0.046f * hScale, rzDeg = 24f)
+                attachMesh(headEntity, trimMat, MeshKind.BLADE, 0.142f * hScale, headTopY + 0.148f * hScale, 0f, 0.050f * hScale, 0.085f * hScale, 0.046f * hScale, rzDeg = -24f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, -eyeX * 1.48f, mouthY + 0.018f * hScale, eyeZ - 0.014f, 0.040f * hScale, 0.036f * hScale, 0.020f * hScale, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, eyeX * 1.48f, mouthY + 0.018f * hScale, eyeZ - 0.014f, 0.040f * hScale, 0.036f * hScale, 0.020f * hScale, castShadows = false)
+                attachMesh(bodyEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, torsoMidY - 0.08f, torsoBackZ - 0.04f, 0.028f * hScale, 0.14f * hScale, 0.058f * hScale, rxDeg = -42f)
+                attachMesh(bodyEntity, bodyMat, MeshKind.BLADE, 0f, torsoMidY + 0.02f, torsoBackZ - 0.12f, 0.032f * hScale, 0.22f * hScale, 0.105f * hScale, rxDeg = -24f)
+            }
         }
     }
 
@@ -566,13 +589,15 @@ class ProceduralPuppetActor(
         setTrs(legMinusEntity, -hipX, legAttachY, 0f, -pose.legMinus, 0f, 0f, 1f, 1f, 1f)
         setTrs(shinMinusEntity, 0f, -upperLegLen, 0f, pose.kneeMinus, 0f, 0f, 1f, 1f, 1f)
 
-        val eyeSy = max(0.08f, pose.eyesOpen)
-        setTrs(eyeLeftEntity, -eyeX, eyeY, eyeZ, 0f, 0f, 0f, 1f, eyeSy, 1f)
-        setTrs(eyeRightEntity, eyeX, eyeY, eyeZ, 0f, 0f, 0f, 1f, eyeSy, 1f)
+        val eyeLeftSy = max(0.08f, pose.eyeLeftOpen)
+        val eyeRightSy = max(0.08f, pose.eyeRightOpen)
+        val gazeDx = pose.eyeGazeX * (eyeX * 0.28f)
+        val gazeDy = pose.eyeGazeY * (eyeX * 0.18f)
+        setTrs(eyeLeftEntity, -eyeX + gazeDx, eyeY + gazeDy, eyeZ, 0f, 0f, 0f, 1f, eyeLeftSy, 1f)
+        setTrs(eyeRightEntity, eyeX + gazeDx, eyeY + gazeDy, eyeZ, 0f, 0f, 0f, 1f, eyeRightSy, 1f)
 
-        val browY = browBaseY + pose.browLift
-        setTrs(browLeftEntity, -eyeX, browY, eyeZ + 0.002f, 0f, 0f, pose.browTilt, 1f, 1f, 1f)
-        setTrs(browRightEntity, eyeX, browY, eyeZ + 0.002f, 0f, 0f, -pose.browTilt, 1f, 1f, 1f)
+        setTrs(browLeftEntity, -eyeX + gazeDx * 0.4f, browBaseY + pose.browLeftLift, eyeZ + 0.002f, 0f, 0f, pose.browLeftTilt, 1f, 1f, 1f)
+        setTrs(browRightEntity, eyeX + gazeDx * 0.4f, browBaseY + pose.browRightLift, eyeZ + 0.002f, 0f, 0f, -pose.browRightTilt, 1f, 1f, 1f)
 
         val mouthSx = 0.85f + pose.smile * 0.45f + pose.talkOpen * 0.45f
         val mouthSy = 0.55f + pose.smile * 0.30f + pose.talkOpen * 1.95f

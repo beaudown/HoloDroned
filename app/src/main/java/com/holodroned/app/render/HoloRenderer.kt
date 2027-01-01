@@ -38,6 +38,7 @@ import com.holodroned.app.core.LookTarget
 import com.holodroned.app.core.MotionStyle
 import com.holodroned.app.core.OffAxis
 import com.holodroned.app.core.Presentation
+import com.holodroned.app.core.SocialContext
 import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.core.Vec2
 import com.holodroned.app.core.Vec3
@@ -329,8 +330,9 @@ class HoloRenderer(
             activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = style)
         }
         if (duetEnabled) {
+            val leadMember = (activeActor as? ProceduralPuppetActor)?.member ?: CastMember.PIM
             partnerActor?.destroy(engine, scene)
-            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f, bodyStyle = style)
+            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = style)
         }
     }
 
@@ -749,10 +751,20 @@ class HoloRenderer(
         Choreographer.getInstance().removeFrameCallback(this)
     }
 
+    private fun pickPartnerMember(lead: CastMember): CastMember {
+        val entries = CastMember.entries
+        val idx = entries.indexOf(lead)
+        return entries[(idx + 1) % entries.size]
+    }
+
     fun selectCastMember(member: CastMember) {
         activeActor.destroy(engine, scene)
         activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = bodyStyle)
         updateStageAccentColor(member.accentRgb)
+        if (duetEnabled && partnerActor?.member == member) {
+            partnerActor?.destroy(engine, scene)
+            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(member), 0.058f, bodyStyle = bodyStyle)
+        }
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
         brain.setEmotion(Emotion.HAPPY, System.nanoTime() / 1e9, 4.0)
         voiceAudio.playChirp(member.voicePitch)
@@ -762,7 +774,9 @@ class HoloRenderer(
         duetEnabled = enabled
         partnerActor?.destroy(engine, scene)
         partnerActor = if (enabled) {
-            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.JUNI, 0.056f, bodyStyle = bodyStyle)
+            val leadMember = (activeActor as? ProceduralPuppetActor)?.member ?: CastMember.PIM
+            partnerBrain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
+            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = bodyStyle)
         } else null
     }
 
@@ -856,8 +870,8 @@ class HoloRenderer(
         dragYaw = 0f
         dragPitch = 0.25f
         turntableAngle = 0f
-        brain.facing = 0f
-        partnerBrain.facing = 0f
+        brain.resetOrientation()
+        partnerBrain.resetOrientation()
         causticFlash = 0.85f
         triggerKnockHaptic(false)
     }
@@ -867,6 +881,9 @@ class HoloRenderer(
         val tSec = System.nanoTime() / 1e9
         brain.trigger(Act.GIGGLE, tSec)
         brain.setEmotion(Emotion.HAPPY, tSec, 3.5)
+        if (duetEnabled) {
+            partnerBrain.setEmotion(Emotion.CURIOUS, tSec, 3.2)
+        }
         voiceAudio.playChirp(1.2f)
         causticFlash = 0.8f
         lanterns.forEach { it.vy += 0.018f; it.knocked = false }
@@ -1024,16 +1041,37 @@ class HoloRenderer(
         }
 
         val beat = if (danceStyle != DanceStyle.NONE) { beatPhase += dt * (danceBpm / 60f); beatPhase } else null
-        val pose = brain.step(tSec, dt, lookTarget, danceStyle, beat, voiceAudio.talkAmplitude, voiceAudio.listenAmplitude)
+        val viewerPresent = viewerTracker.primaryEye() != null
+        val leadSocial = SocialContext(
+            hasPartner = duetEnabled && partnerActor != null,
+            partnerDirectionX = 1f,
+            partnerSpeaking = 0f,
+            partnerEmotion = partnerBrain.emotion,
+            partnerActing = partnerBrain.activeAct != null,
+            viewerPresent = viewerPresent,
+            viewerDistanceM = eye.z,
+            isSecondaryCompanion = false
+        )
+        val pose = brain.step(tSec, dt, lookTarget, danceStyle, beat, voiceAudio.talkAmplitude, voiceAudio.listenAmplitude, leadSocial)
         if (turntableEnabled) { turntableAngle += dt * 0.7f; pose.spin += turntableAngle }
 
         val mainOffsetX = if (duetEnabled) -0.46f else 0f
         activeActor.applyPose(pose, brain.appearScale(tSec), brain.facing, dt, mainOffsetX, 0.50f)
         partnerActor?.let { partner ->
-            val pLook = LookTarget((lookTarget.yaw - 0.18f).coerceIn(-Brain.MAX_YAW, Brain.MAX_YAW), lookTarget.pitch)
-            val pPose = partnerBrain.step(tSec, dt, pLook, danceStyle, beat, 0f, voiceAudio.listenAmplitude * 0.6f)
+            val partnerSocial = SocialContext(
+                hasPartner = true,
+                partnerDirectionX = -1f,
+                partnerSpeaking = voiceAudio.talkAmplitude,
+                partnerEmotion = brain.emotion,
+                partnerActing = brain.activeAct != null,
+                viewerPresent = viewerPresent,
+                viewerDistanceM = eye.z,
+                isSecondaryCompanion = true
+            )
+            val pLook = LookTarget((lookTarget.yaw - 0.14f).coerceIn(-Brain.MAX_YAW, Brain.MAX_YAW), lookTarget.pitch)
+            val pPose = partnerBrain.step(tSec, dt, pLook, danceStyle, beat, 0f, voiceAudio.listenAmplitude * 0.45f, partnerSocial)
             if (turntableEnabled) pPose.spin += turntableAngle
-            partner.applyPose(pPose, 1f, partnerBrain.facing, dt, 0.46f, 0.52f)
+            partner.applyPose(pPose, partnerBrain.appearScale(tSec), partnerBrain.facing, dt, 0.46f, 0.52f)
         }
 
         stepHolographicStage(dt, voicePhase, audioEnergy)
