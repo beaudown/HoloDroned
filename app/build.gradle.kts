@@ -15,7 +15,22 @@ android {
         versionName = "9.4.0"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val persistentKeystore = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            if (persistentKeystore.exists()) {
+                storeFile = persistentKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
