@@ -53,6 +53,7 @@ import com.holodroned.app.render.BodyStyle
 import com.holodroned.app.render.CastMember
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
+import com.holodroned.app.render.SkinStyle
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.StageTheme
 import com.holodroned.app.render.TravelDirection
@@ -71,6 +72,7 @@ import kotlin.math.hypot
 private val Context.holoPrefs by preferencesDataStore(name = "holodroned_prefs")
 private val KEY_CAST = stringPreferencesKey("cast")
 private val KEY_BODY_STYLE = stringPreferencesKey("body_style")
+private val KEY_SKIN_STYLE = stringPreferencesKey("skin_style")
 private val KEY_MOTION_STYLE = stringPreferencesKey("motion_style")
 private val KEY_MODE = stringPreferencesKey("mode")
 private val KEY_QUALITY = stringPreferencesKey("quality")
@@ -97,6 +99,7 @@ class MainActivity : ComponentActivity() {
     private var activeMode by mutableStateOf(StageMode.COMPANION)
     private var activeCast by mutableStateOf(CastMember.PIM)
     private var bodyStyle by mutableStateOf(BodyStyle.CHIBI)
+    private var skinStyle by mutableStateOf(SkinStyle.HOLO)
     private var motionStyle by mutableStateOf(MotionStyle.NATURAL)
     private var stageTheme by mutableStateOf(StageTheme.CYBER_DOCK)
     private var lastNonBlackTheme: StageTheme = StageTheme.CYBER_DOCK
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
     private var focusRunning by mutableStateOf(false)
     private var focusSecondsLeft by mutableIntStateOf(DEFAULT_FOCUS_SEC)
     private var flexDashboardEnabled by mutableStateOf(true)
-    private var handsFreeEnabled by mutableStateOf(false)
+    private var handsFreeEnabled by mutableStateOf(true)
     private var danceStyle by mutableStateOf(DanceStyle.NONE)
     private var speedKmh by mutableFloatStateOf(40f)
     private var direction by mutableStateOf(TravelDirection.RIGHT)
@@ -127,8 +130,8 @@ class MainActivity : ComponentActivity() {
     private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
-    private var installedVersionName by mutableStateOf("9.0.0")
-    private var installedVersionCode by mutableIntStateOf(90)
+    private var installedVersionName by mutableStateOf("9.2.0")
+    private var installedVersionCode by mutableIntStateOf(92)
     private var updateInfo by mutableStateOf(UpdateInfo())
     private var updateBusy by mutableStateOf(false)
     private var updateProgress by mutableFloatStateOf(0f)
@@ -142,6 +145,9 @@ class MainActivity : ComponentActivity() {
     private val requestPerms =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
             if (res[Manifest.permission.CAMERA] == true) startEyeTracker()
+            if (res[Manifest.permission.RECORD_AUDIO] == true && handsFreeEnabled) {
+                voiceAudio.resumeHandsFreeIfEnabled()
+            }
         }
 
     private val pickGlbLauncher =
@@ -289,6 +295,10 @@ class MainActivity : ComponentActivity() {
                 bodyStyle = style
                 savePref(KEY_BODY_STYLE, style.name)
             },
+            onRemoteSkinStyle = { style ->
+                skinStyle = style
+                savePref(KEY_SKIN_STYLE, style.name)
+            },
             onRemoteMotionStyle = { style ->
                 motionStyle = style
                 savePref(KEY_MOTION_STYLE, style.name)
@@ -330,6 +340,7 @@ class MainActivity : ComponentActivity() {
             val prefs = runCatching { holoPrefs.data.first() }.getOrNull()
             val restoredCast = prefs?.get(KEY_CAST)?.let { runCatching { CastMember.valueOf(it) }.getOrNull() }
             val restoredBody = prefs?.get(KEY_BODY_STYLE)?.let { runCatching { BodyStyle.valueOf(it) }.getOrNull() }
+            val restoredSkin = prefs?.get(KEY_SKIN_STYLE)?.let { runCatching { SkinStyle.valueOf(it) }.getOrNull() }
             val restoredMotion = prefs?.get(KEY_MOTION_STYLE)?.let { runCatching { MotionStyle.valueOf(it) }.getOrNull() }
             val restoredMode = prefs?.get(KEY_MODE)?.let { runCatching { StageMode.valueOf(it) }.getOrNull() }
             val restoredQuality = prefs?.get(KEY_QUALITY)?.let { runCatching { GraphicsQuality.valueOf(it) }.getOrNull() }
@@ -338,12 +349,16 @@ class MainActivity : ComponentActivity() {
             val restoredTheme = prefs?.get(KEY_THEME)?.let { runCatching { StageTheme.valueOf(it) }.getOrNull() }
             val restoredAmbient = prefs?.get(KEY_AMBIENT)?.let { runCatching { AmbientSound.valueOf(it) }.getOrNull() }
             val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
-            val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: false
+            val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: true
             val restoredFlex = prefs?.get(KEY_FLEX_DASH) ?: true
 
             if (restoredBody != null) {
                 bodyStyle = restoredBody
                 renderer.setBodyStyle(restoredBody)
+            }
+            if (restoredSkin != null) {
+                skinStyle = restoredSkin
+                renderer.setSkinStyle(restoredSkin)
             }
             if (restoredMotion != null) {
                 motionStyle = restoredMotion
@@ -470,6 +485,7 @@ class MainActivity : ComponentActivity() {
                         activeMode = activeMode,
                         activeCast = activeCast,
                         bodyStyle = bodyStyle,
+                        skinStyle = skinStyle,
                         motionStyle = motionStyle,
                         stageTheme = stageTheme,
                         ambientSound = ambientSound,
@@ -524,6 +540,10 @@ class MainActivity : ComponentActivity() {
                         onSelectBodyStyle = {
                             bodyStyle = it; renderer.setBodyStyle(it)
                             savePref(KEY_BODY_STYLE, it.name)
+                        },
+                        onSelectSkinStyle = {
+                            skinStyle = it; renderer.setSkinStyle(it)
+                            savePref(KEY_SKIN_STYLE, it.name)
                         },
                         onSelectMotionStyle = {
                             motionStyle = it; renderer.setMotionStyle(it)
@@ -598,7 +618,7 @@ class MainActivity : ComponentActivity() {
                         onToggleHandsFree = {
                             handsFreeEnabled = it
                             voiceAudio.handsFreeEnabled = it
-                            if (!it) voiceAudio.stopListening()
+                            if (it) voiceAudio.startListening() else voiceAudio.stopListening(byUser = true)
                             saveBoolPref(KEY_HANDS_FREE, it)
                         },
                         onSelectDance = { danceStyle = it; renderer.danceStyle = it },
@@ -664,10 +684,13 @@ class MainActivity : ComponentActivity() {
         applyFullScreen(fullScreenEnabled)
         hingeController.start(); motionFallback.start(); renderer.start(); voiceAudio.resumeAmbient()
         remoteBridge.ensureConnected(savedWsUrl)
+        if (handsFreeEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            voiceAudio.resumeHandsFreeIfEnabled()
+        }
     }
 
     override fun onPause() {
-        voiceAudio.stopListening(); voiceAudio.pauseAmbient()
+        voiceAudio.stopListening(byUser = false); voiceAudio.pauseAmbient()
         renderer.stop(); motionFallback.stop(); hingeController.stop()
         super.onPause()
     }

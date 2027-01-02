@@ -11,6 +11,7 @@ import com.holodroned.app.core.MotionStyle
 import com.holodroned.app.fold.HingeController
 import com.holodroned.app.render.BodyStyle
 import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.SkinStyle
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.HoloRenderer
 import com.holodroned.app.render.StageMode
@@ -59,6 +60,7 @@ class RemoteBridge(
     private val onRemoteMode: (StageMode) -> Unit = {},
     private val onRemoteCast: (CastMember) -> Unit = {},
     private val onRemoteBodyStyle: (BodyStyle) -> Unit = {},
+    private val onRemoteSkinStyle: (SkinStyle) -> Unit = {},
     private val onRemoteMotionStyle: (MotionStyle) -> Unit = {},
     private val onRemoteBatterySaver: (Boolean) -> Unit = {},
     private val onRemoteDance: (DanceStyle) -> Unit = {},
@@ -339,6 +341,13 @@ class RemoteBridge(
                 onRemoteBodyStyle(style)
                 sendAck(ws, reqId, "ok")
             }
+            "set_skin_style" -> {
+                val rawStyle = json.optString("style").ifBlank { json.optString("value", "HOLO") }
+                val style = runCatching { SkinStyle.valueOf(rawStyle.uppercase()) }.getOrDefault(SkinStyle.HOLO)
+                renderer.setSkinStyle(style)
+                onRemoteSkinStyle(style)
+                sendAck(ws, reqId, "ok")
+            }
             "set_motion_style" -> {
                 val rawStyle = json.optString("style").ifBlank { json.optString("value", "NATURAL") }
                 val style = runCatching { MotionStyle.valueOf(rawStyle.uppercase()) }.getOrDefault(MotionStyle.NATURAL)
@@ -480,6 +489,7 @@ class RemoteBridge(
             put("stage_mode", renderer.stageMode.name.lowercase())
             put("stage_theme", renderer.stageTheme.name.lowercase())
             put("body_style", renderer.bodyStyle.name.lowercase())
+            put("skin_style", renderer.skinStyle.name.lowercase())
             put("motion_style", renderer.motionStyle.name.lowercase())
             put("battery_saver", renderer.batterySaverEnabled)
             put("ambient_sound", voiceAudio.ambientSound.name.lowercase())

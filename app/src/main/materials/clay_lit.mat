@@ -6,6 +6,8 @@ material {
         { type : float4, name : baseColor },
         { type : float,  name : roughness },
         { type : float,  name : metallic },
+        { type : float,  name : clearCoat },
+        { type : float,  name : clearCoatRoughness },
         { type : float4, name : emissiveColor }
     ]
 }
@@ -16,6 +18,8 @@ fragment {
         material.baseColor = materialParams.baseColor;
         material.roughness = clamp(materialParams.roughness, 0.05, 1.0);
         material.metallic = clamp(materialParams.metallic, 0.0, 1.0);
+        material.clearCoat = clamp(materialParams.clearCoat, 0.0, 1.0);
+        material.clearCoatRoughness = clamp(materialParams.clearCoatRoughness, 0.05, 1.0);
         material.emissive = materialParams.emissiveColor;
     }
 }

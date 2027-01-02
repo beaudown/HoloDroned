@@ -177,6 +177,7 @@ class HoloRenderer(
     @Volatile var stageMode: StageMode = StageMode.COMPANION
     @Volatile var stageTheme: StageTheme = StageTheme.CYBER_DOCK; private set
     @Volatile var bodyStyle: BodyStyle = BodyStyle.CHIBI; private set
+    @Volatile var skinStyle: SkinStyle = SkinStyle.HOLO; private set
     @Volatile var motionStyle: MotionStyle = MotionStyle.NATURAL; private set
     @Volatile var graphicsQuality: GraphicsQuality = GraphicsQuality.BALANCED; private set
     @Volatile var batterySaverEnabled: Boolean = false; private set
@@ -222,7 +223,7 @@ class HoloRenderer(
     private var outerPedestalEntity: Int = 0
     private var innerPedestalEntity: Int = 0
 
-    var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM, bodyStyle = BodyStyle.CHIBI)
+    var activeActor: StageActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, CastMember.PIM, bodyStyle = BodyStyle.CHIBI, skinStyle = SkinStyle.HOLO)
         private set
     private var partnerActor: ProceduralPuppetActor? = null
     private var activeAccentRgb: FloatArray = CastMember.PIM.accentRgb.copyOf()
@@ -325,16 +326,26 @@ class HoloRenderer(
     fun setBodyStyle(style: BodyStyle) {
         if (bodyStyle == style) return
         bodyStyle = style
+        rebuildProceduralActors()
+    }
+
+    fun setSkinStyle(style: SkinStyle) {
+        if (skinStyle == style) return
+        skinStyle = style
+        rebuildProceduralActors()
+    }
+
+    private fun rebuildProceduralActors() {
         val current = activeActor
         if (current is ProceduralPuppetActor) {
             val member = current.member
             current.destroy(engine, scene)
-            activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = style)
+            activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = bodyStyle, skinStyle = skinStyle)
         }
         if (duetEnabled) {
             val leadMember = (activeActor as? ProceduralPuppetActor)?.member ?: CastMember.PIM
             partnerActor?.destroy(engine, scene)
-            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = style)
+            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = bodyStyle, skinStyle = skinStyle)
         }
     }
 
@@ -761,11 +772,11 @@ class HoloRenderer(
 
     fun selectCastMember(member: CastMember) {
         activeActor.destroy(engine, scene)
-        activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = bodyStyle)
+        activeActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, member, bodyStyle = bodyStyle, skinStyle = skinStyle)
         updateStageAccentColor(member.accentRgb)
         if (duetEnabled && partnerActor?.member == member) {
             partnerActor?.destroy(engine, scene)
-            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(member), 0.058f, bodyStyle = bodyStyle)
+            partnerActor = ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(member), 0.058f, bodyStyle = bodyStyle, skinStyle = skinStyle)
         }
         brain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
         brain.setEmotion(Emotion.HAPPY, System.nanoTime() / 1e9, 4.0)
@@ -778,7 +789,7 @@ class HoloRenderer(
         partnerActor = if (enabled) {
             val leadMember = (activeActor as? ProceduralPuppetActor)?.member ?: CastMember.PIM
             partnerBrain.trigger(Act.APPEAR, System.nanoTime() / 1e9)
-            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = bodyStyle)
+            ProceduralPuppetActor(engine, scene, meshFactory, clayMaterial, pickPartnerMember(leadMember), 0.058f, bodyStyle = bodyStyle, skinStyle = skinStyle)
         } else null
     }
 
@@ -806,6 +817,7 @@ class HoloRenderer(
             put("eye_z_m", lastEye.z.toDouble())
             put("tracking_source", trackingSource.name.lowercase())
             put("body_style", bodyStyle.name.lowercase())
+            put("skin_style", skinStyle.name.lowercase())
             put("motion_style", motionStyle.name.lowercase())
             put("stage_theme", stageTheme.name.lowercase())
             put("graphics_quality", graphicsQuality.name.lowercase())

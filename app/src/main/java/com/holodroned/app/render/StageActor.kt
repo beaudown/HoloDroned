@@ -20,6 +20,13 @@ enum class BodyStyle(val label: String) {
     BOXY("Boxy")
 }
 
+enum class SkinStyle(val label: String) {
+    HOLO("Holo"),
+    NATURAL("Natural"),
+    ANDROIDY("Androidy"),
+    ABSTRACT("Art")
+}
+
 enum class CastMember(
     val displayName: String,
     val defaultDance: DanceStyle,
@@ -41,7 +48,10 @@ enum class CastMember(
     SOLA("Sola (Valkyrie)", DanceStyle.FLOAT, 1.18f, floatArrayOf(0.97f, 0.95f, 0.90f), floatArrayOf(1.0f, 0.80f, 0.24f), isNew = true),
     VEX("Vex (Samurai)", DanceStyle.SPIN, 0.88f, floatArrayOf(0.68f, 0.14f, 0.20f), floatArrayOf(1.0f, 0.74f, 0.22f), isNew = true),
     ORION("Orion (Transformer)", DanceStyle.ROBOT, 0.82f, floatArrayOf(0.84f, 0.14f, 0.18f), floatArrayOf(0.14f, 0.62f, 1.0f), isNew = true),
-    PIKA("Pika (Spark)", DanceStyle.BOUNCE, 1.48f, floatArrayOf(1.0f, 0.84f, 0.12f), floatArrayOf(1.0f, 0.22f, 0.24f), isNew = true)
+    PIKA("Pika (Spark)", DanceStyle.BOUNCE, 1.48f, floatArrayOf(1.0f, 0.84f, 0.12f), floatArrayOf(1.0f, 0.22f, 0.24f), isNew = true),
+    BUDDY("Buddy (Androidy)", DanceStyle.BOUNCE, 1.32f, floatArrayOf(0.42f, 0.88f, 0.62f), floatArrayOf(1.0f, 0.94f, 0.56f), isNew = true),
+    AURA("Aura (Kinetic Art)", DanceStyle.FLOAT, 1.05f, floatArrayOf(0.92f, 0.86f, 0.74f), floatArrayOf(0.22f, 0.86f, 1.0f), isNew = true),
+    PRISM("Prism (Origami Art)", DanceStyle.SPIN, 0.96f, floatArrayOf(0.18f, 0.22f, 0.34f), floatArrayOf(1.0f, 0.42f, 0.68f), isNew = true)
 }
 
 interface StageActor {
@@ -57,9 +67,9 @@ interface StageActor {
 }
 
 /**
- * v9.0 Sculpted Multi-Joint Holographic Character:
- * Uses smooth capsules, organically tapered limbs, jaw-contoured heads, brushed titanium
- * collars/pauldrons, and neon holographic accents across CHIBI, ADULT, and BOXY silhouettes.
+ * v9.2 Sculpted Multi-Joint Holographic & Abstract-Art Companion:
+ * Supports 4 distinct Filament PBR skin finishes (Holo, Natural, Androidy, Art)
+ * across CHIBI, ADULT, and BOXY silhouettes plus dedicated Kinetic & Origami Art sculptures.
  */
 class ProceduralPuppetActor(
     private val engine: Engine,
@@ -68,10 +78,11 @@ class ProceduralPuppetActor(
     clayMaterial: Material?,
     val member: CastMember = CastMember.PIM,
     private val baseScale: Float = 0.068f,
-    val bodyStyle: BodyStyle = BodyStyle.CHIBI
+    val bodyStyle: BodyStyle = BodyStyle.CHIBI,
+    val skinStyle: SkinStyle = SkinStyle.HOLO
 ) : StageActor {
     override val name: String = member.displayName
-    override val kind: String = "puppet_${bodyStyle.name.lowercase()}"
+    override val kind: String = "puppet_${bodyStyle.name.lowercase()}_${skinStyle.name.lowercase()}"
     override val headHeight: Float = when (bodyStyle) {
         BodyStyle.ADULT -> 1.14f
         BodyStyle.CHIBI -> 0.84f
@@ -168,49 +179,328 @@ class ProceduralPuppetActor(
         tm.setParent(tm.getInstance(mouthEntity), headI)
 
         if (clayMaterial != null) {
-            // Premium satin ceramic/metallic body that pops sharply against Pure OLED Black
-            val bodyMat = clayMaterial.createInstance().apply {
-                setParameter("baseColor", member.bodyRgb[0], member.bodyRgb[1], member.bodyRgb[2], 1f)
-                setParameter("roughness", 0.21f)
-                setParameter("metallic", 0.26f)
-                setParameter("emissiveColor", member.bodyRgb[0] * 0.04f, member.bodyRgb[1] * 0.04f, member.bodyRgb[2] * 0.05f, 0.25f)
-            }
-            // Brushed dark titanium armor / joint trim
-            val trimMat = clayMaterial.createInstance().apply {
-                setParameter("baseColor", member.bodyRgb[0] * 0.42f + 0.06f, member.bodyRgb[1] * 0.44f + 0.07f, member.bodyRgb[2] * 0.50f + 0.10f, 1f)
-                setParameter("roughness", 0.18f)
-                setParameter("metallic", 0.72f)
-                setParameter("emissiveColor", 0f, 0f, 0f, 0f)
-            }
-            // Obsidian glossy glass visor
-            val visorMat = clayMaterial.createInstance().apply {
-                setParameter("baseColor", 0.03f, 0.05f, 0.09f, 1f)
-                setParameter("roughness", 0.05f)
-                setParameter("metallic", 0.80f)
-                setParameter("emissiveColor", 0f, 0f, 0f, 0f)
-            }
-            // Crisp holographic neon emissive accent
-            val glowMat = clayMaterial.createInstance().apply {
-                setParameter("baseColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 1f)
-                setParameter("roughness", 0.14f)
-                setParameter("metallic", 0.10f)
-                setParameter("emissiveColor", member.accentRgb[0], member.accentRgb[1], member.accentRgb[2], 2.75f)
+            val r = member.bodyRgb[0]
+            val g = member.bodyRgb[1]
+            val b = member.bodyRgb[2]
+            val ar = member.accentRgb[0]
+            val ag = member.accentRgb[1]
+            val ab = member.accentRgb[2]
+
+            val bodyMat: MaterialInstance
+            val headMat: MaterialInstance
+            val trimMat: MaterialInstance
+            val visorMat: MaterialInstance?
+            val eyeMat: MaterialInstance
+            val mouthMat: MaterialInstance
+            val glowMat: MaterialInstance
+
+            when (skinStyle) {
+                SkinStyle.HOLO -> {
+                    bodyMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", r, g, b, 1f)
+                        setParameter("roughness", 0.21f)
+                        setParameter("metallic", 0.26f)
+                        setParameter("clearCoat", 0.35f)
+                        setParameter("clearCoatRoughness", 0.18f)
+                        setParameter("emissiveColor", r * 0.04f, g * 0.04f, b * 0.05f, 0.25f)
+                    }
+                    headMat = bodyMat
+                    trimMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", r * 0.42f + 0.06f, g * 0.44f + 0.07f, b * 0.50f + 0.10f, 1f)
+                        setParameter("roughness", 0.18f)
+                        setParameter("metallic", 0.72f)
+                        setParameter("clearCoat", 0.20f)
+                        setParameter("clearCoatRoughness", 0.22f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    visorMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.03f, 0.05f, 0.09f, 1f)
+                        setParameter("roughness", 0.05f)
+                        setParameter("metallic", 0.80f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.05f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    glowMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", ar, ag, ab, 1f)
+                        setParameter("roughness", 0.14f)
+                        setParameter("metallic", 0.10f)
+                        setParameter("clearCoat", 0.4f)
+                        setParameter("clearCoatRoughness", 0.12f)
+                        setParameter("emissiveColor", ar, ag, ab, 2.75f)
+                    }
+                    eyeMat = glowMat
+                    mouthMat = glowMat
+                }
+                SkinStyle.NATURAL -> {
+                    // Organic woven matte fabric torso & limbs (softened natural hues, no neon bleed)
+                    val nr = r * 0.72f + 0.14f
+                    val ng = g * 0.72f + 0.13f
+                    val nb = b * 0.70f + 0.12f
+                    bodyMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", nr, ng, nb, 1f)
+                        setParameter("roughness", 0.84f)
+                        setParameter("metallic", 0.02f)
+                        setParameter("clearCoat", 0.0f)
+                        setParameter("clearCoatRoughness", 0.6f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    // Warm natural matte skin tone for the sculpted head
+                    headMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.88f * 0.82f + r * 0.18f, 0.71f * 0.82f + g * 0.18f, 0.59f * 0.82f + b * 0.18f, 1f)
+                        setParameter("roughness", 0.68f)
+                        setParameter("metallic", 0.0f)
+                        setParameter("clearCoat", 0.10f)
+                        setParameter("clearCoatRoughness", 0.42f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    // Brushed warm matte leather / bronze trim
+                    trimMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.24f, 0.22f, 0.20f, 1f)
+                        setParameter("roughness", 0.62f)
+                        setParameter("metallic", 0.18f)
+                        setParameter("clearCoat", 0.05f)
+                        setParameter("clearCoatRoughness", 0.5f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    // No visor mask in Natural skin so the realistic face is visible
+                    visorMat = null
+                    // Glossy dark espresso eyes with corneal clearcoat catchlight
+                    eyeMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.08f, 0.06f, 0.05f, 1f)
+                        setParameter("roughness", 0.08f)
+                        setParameter("metallic", 0.05f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.05f)
+                        setParameter("emissiveColor", 0.04f, 0.03f, 0.02f, 0.15f)
+                    }
+                    // Natural warm coral-rose mouth
+                    mouthMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.76f, 0.36f, 0.34f, 1f)
+                        setParameter("roughness", 0.46f)
+                        setParameter("metallic", 0.0f)
+                        setParameter("clearCoat", 0.25f)
+                        setParameter("clearCoatRoughness", 0.30f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    // Gentle warm accent glow (subtle, never harsh neon)
+                    glowMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", ar * 0.85f + 0.15f, ag * 0.85f + 0.12f, ab * 0.85f + 0.10f, 1f)
+                        setParameter("roughness", 0.36f)
+                        setParameter("metallic", 0.15f)
+                        setParameter("clearCoat", 0.30f)
+                        setParameter("clearCoatRoughness", 0.25f)
+                        setParameter("emissiveColor", ar, ag, ab, 0.55f)
+                    }
+                }
+                SkinStyle.ANDROIDY -> {
+                    // Playful glossy kid-friendly vinyl-toy / friendly-bot lacquer
+                    val kr = (r * 0.82f + 0.18f).coerceAtMost(1f)
+                    val kg = (g * 0.84f + 0.16f).coerceAtMost(1f)
+                    val kb = (b * 0.82f + 0.18f).coerceAtMost(1f)
+                    bodyMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", kr, kg, kb, 1f)
+                        setParameter("roughness", 0.18f)
+                        setParameter("metallic", 0.04f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.06f)
+                        setParameter("emissiveColor", kr * 0.03f, kg * 0.03f, kb * 0.03f, 0.18f)
+                    }
+                    headMat = bodyMat
+                    // Clean glossy cream-white toy joints & collar
+                    trimMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.94f, 0.96f, 0.99f, 1f)
+                        setParameter("roughness", 0.22f)
+                        setParameter("metallic", 0.02f)
+                        setParameter("clearCoat", 0.92f)
+                        setParameter("clearCoatRoughness", 0.08f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    // Cheerful deep-sky glossy bot screen face
+                    visorMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.06f, 0.14f, 0.28f, 1f)
+                        setParameter("roughness", 0.06f)
+                        setParameter("metallic", 0.25f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.04f)
+                        setParameter("emissiveColor", 0.02f, 0.06f, 0.14f, 0.30f)
+                    }
+                    glowMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", ar * 0.7f + 0.3f, ag * 0.7f + 0.3f, ab * 0.7f + 0.3f, 1f)
+                        setParameter("roughness", 0.12f)
+                        setParameter("metallic", 0.02f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.06f)
+                        setParameter("emissiveColor", ar * 0.75f + 0.25f, ag * 0.75f + 0.25f, ab * 0.75f + 0.25f, 2.35f)
+                    }
+                    eyeMat = glowMat
+                    mouthMat = glowMat
+                }
+                SkinStyle.ABSTRACT -> {
+                    // Museum-grade sculptural chrome / anodized bronze-obsidian gallery art finish
+                    bodyMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", r * 0.65f + 0.28f, g * 0.65f + 0.28f, b * 0.68f + 0.28f, 1f)
+                        setParameter("roughness", 0.08f)
+                        setParameter("metallic", 0.94f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.04f)
+                        setParameter("emissiveColor", ar * 0.04f, ag * 0.04f, ab * 0.05f, 0.22f)
+                    }
+                    headMat = bodyMat
+                    trimMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.12f, 0.11f, 0.14f, 1f)
+                        setParameter("roughness", 0.14f)
+                        setParameter("metallic", 0.90f)
+                        setParameter("clearCoat", 0.85f)
+                        setParameter("clearCoatRoughness", 0.08f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    visorMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", 0.04f, 0.04f, 0.06f, 1f)
+                        setParameter("roughness", 0.04f)
+                        setParameter("metallic", 0.96f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.04f)
+                        setParameter("emissiveColor", 0f, 0f, 0f, 0f)
+                    }
+                    glowMat = clayMaterial.createInstance().apply {
+                        setParameter("baseColor", ar, ag, ab, 1f)
+                        setParameter("roughness", 0.10f)
+                        setParameter("metallic", 0.35f)
+                        setParameter("clearCoat", 1.0f)
+                        setParameter("clearCoatRoughness", 0.05f)
+                        setParameter("emissiveColor", ar, ag, ab, 3.10f)
+                    }
+                    eyeMat = glowMat
+                    mouthMat = glowMat
+                }
             }
             glowMatInstance = glowMat
 
-            when (bodyStyle) {
-                BodyStyle.ADULT -> buildAdultGeometry(bodyMat, trimMat, visorMat, glowMat)
-                BodyStyle.CHIBI -> buildChibiGeometry(bodyMat, trimMat, visorMat, glowMat)
-                BodyStyle.BOXY -> buildBoxyGeometry(bodyMat, trimMat, visorMat, glowMat)
+            when (member) {
+                CastMember.AURA -> buildKineticArtGeometry(bodyMat, headMat, trimMat, eyeMat, mouthMat, glowMat)
+                CastMember.PRISM -> buildOrigamiArtGeometry(bodyMat, headMat, trimMat, eyeMat, mouthMat, glowMat)
+                else -> {
+                    when (bodyStyle) {
+                        BodyStyle.ADULT -> buildAdultGeometry(bodyMat, headMat, trimMat, visorMat, eyeMat, mouthMat, glowMat)
+                        BodyStyle.CHIBI -> buildChibiGeometry(bodyMat, headMat, trimMat, visorMat, eyeMat, mouthMat, glowMat)
+                        BodyStyle.BOXY -> buildBoxyGeometry(bodyMat, headMat, trimMat, visorMat, eyeMat, mouthMat, glowMat)
+                    }
+                    attachCharacterSignature(bodyMat, trimMat, glowMat)
+                }
             }
-            attachCharacterSignature(bodyMat, trimMat, glowMat)
+        }
+    }
+
+    /**
+     * Abstract Design Art Companion #1 (Aura):
+     * Floating Calder / Bauhaus kinetic art sculpture with nested gyroscopic rings,
+     * levitating crystal core, orbiting satellite spheres, and minimalist gallery head-orb.
+     */
+    private fun buildKineticArtGeometry(
+        bodyMat: MaterialInstance,
+        headMat: MaterialInstance,
+        trimMat: MaterialInstance,
+        eyeMat: MaterialInstance,
+        mouthMat: MaterialInstance,
+        glowMat: MaterialInstance
+    ) {
+        // Floating pedestal ring at pelvis
+        attachMesh(pelvisEntity, trimMat, MeshKind.TORUS, 0f, 0.03f, 0f, 0.22f, 0.22f, 0.22f, rxDeg = 8f)
+        attachMesh(pelvisEntity, glowMat, MeshKind.SPHERE, 0f, 0.04f, 0f, 0.065f, 0.065f, 0.065f, castShadows = false)
+
+        // Interlocking kinetic gyro-rings + suspended faceted diamond core at torso
+        attachMesh(bodyEntity, glowMat, MeshKind.BLADE, 0f, 0.21f, 0f, 0.14f, 0.24f, 0.14f, castShadows = false)
+        attachMesh(bodyEntity, bodyMat, MeshKind.TORUS, 0f, 0.21f, 0f, 0.34f, 0.34f, 0.34f, rxDeg = 68f, rzDeg = 22f)
+        attachMesh(bodyEntity, trimMat, MeshKind.TORUS, 0f, 0.21f, 0f, 0.28f, 0.28f, 0.28f, rxDeg = -54f, rzDeg = -34f)
+        attachMesh(bodyEntity, glowMat, MeshKind.TORUS, 0f, 0.21f, 0f, 0.40f, 0.40f, 0.40f, rxDeg = 18f, rzDeg = 12f, castShadows = false)
+
+        // Minimalist floating gallery sphere head + tilted halo ring + expressive eyes/mouth
+        attachMesh(headEntity, headMat, MeshKind.SPHERE, 0f, eyeY, 0f, 0.24f, 0.24f, 0.24f)
+        attachMesh(headEntity, trimMat, MeshKind.TORUS, 0f, eyeY + 0.03f, 0f, 0.33f, 0.33f, 0.33f, rxDeg = 24f, rzDeg = -18f)
+        attachMesh(eyeLeftEntity, eyeMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.038f, 0.052f, 0.020f, castShadows = false)
+        attachMesh(eyeRightEntity, eyeMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.038f, 0.052f, 0.020f, castShadows = false)
+        attachMesh(browLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.044f, 0.010f, 0.012f, rzDeg = 90f, castShadows = false)
+        attachMesh(browRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.044f, 0.010f, 0.012f, rzDeg = 90f, castShadows = false)
+        attachMesh(mouthEntity, mouthMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.052f, 0.014f, 0.012f, rzDeg = 90f, castShadows = false)
+
+        // Floating geometric satellite spheres + orbit rings as expressive kinetic arms
+        for (sign in floatArrayOf(1f, -1f)) {
+            val armE = if (sign > 0f) armPlusEntity else armMinusEntity
+            val foreE = if (sign > 0f) forearmPlusEntity else forearmMinusEntity
+            attachMesh(armE, bodyMat, MeshKind.SPHERE, sign * 0.04f, -0.02f, 0f, 0.072f, 0.072f, 0.072f)
+            attachMesh(armE, glowMat, MeshKind.TORUS, sign * 0.04f, -0.02f, 0f, 0.11f, 0.11f, 0.11f, rxDeg = 72f, castShadows = false)
+            attachMesh(foreE, trimMat, MeshKind.BLADE, sign * 0.03f, -0.06f, 0f, 0.055f, 0.11f, 0.055f)
+            attachMesh(foreE, glowMat, MeshKind.SPHERE, sign * 0.03f, -0.12f, 0f, 0.048f, 0.048f, 0.048f, castShadows = false)
+        }
+
+        // Levitating geometric teardrop counterweights at legs
+        for (sign in floatArrayOf(1f, -1f)) {
+            val legE = if (sign > 0f) legPlusEntity else legMinusEntity
+            val shinE = if (sign > 0f) shinPlusEntity else shinMinusEntity
+            attachMesh(legE, bodyMat, MeshKind.SPHERE, 0f, -0.05f, 0f, 0.054f, 0.054f, 0.054f)
+            attachMesh(shinE, trimMat, MeshKind.BLADE, 0f, -0.07f, 0f, 0.046f, 0.10f, 0.046f, rxDeg = 180f)
+        }
+    }
+
+    /**
+     * Abstract Design Art Companion #2 (Prism):
+     * Architectural origami / modern-art geometric sculpture made of interlocking beveled monoliths,
+     * floating crystalline diamond planes, and cantilevered prism wings.
+     */
+    private fun buildOrigamiArtGeometry(
+        bodyMat: MaterialInstance,
+        headMat: MaterialInstance,
+        trimMat: MaterialInstance,
+        eyeMat: MaterialInstance,
+        mouthMat: MaterialInstance,
+        glowMat: MaterialInstance
+    ) {
+        // Faceted inverted pyramid pelvis + luminous horizon plane
+        attachMesh(pelvisEntity, trimMat, MeshKind.BLADE, 0f, 0.02f, 0f, 0.18f, 0.13f, 0.14f, rxDeg = 180f)
+        attachMesh(pelvisEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0.06f, 0f, 0.19f, 0.014f, 0.14f, castShadows = false)
+
+        // Stacked cantilevered geometric prism torso + floating origami art-wings
+        attachMesh(bodyEntity, bodyMat, MeshKind.BLADE, 0f, 0.21f, 0f, 0.24f, 0.28f, 0.18f)
+        attachMesh(bodyEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, 0.22f, 0f, 0.17f, 0.17f, 0.17f, ryDeg = 45f, rzDeg = 45f)
+        attachMesh(bodyEntity, glowMat, MeshKind.BLADE, 0f, 0.23f, 0.085f, 0.075f, 0.12f, 0.04f, castShadows = false)
+        attachMesh(bodyEntity, bodyMat, MeshKind.BLADE, -0.19f, 0.25f, -0.09f, 0.11f, 0.34f, 0.045f, rxDeg = -14f, rzDeg = 32f)
+        attachMesh(bodyEntity, bodyMat, MeshKind.BLADE, 0.19f, 0.25f, -0.09f, 0.11f, 0.34f, 0.045f, rxDeg = -14f, rzDeg = -32f)
+        attachMesh(bodyEntity, glowMat, MeshKind.BLADE, -0.24f, 0.16f, -0.11f, 0.06f, 0.22f, 0.03f, rxDeg = -14f, rzDeg = 52f, castShadows = false)
+        attachMesh(bodyEntity, glowMat, MeshKind.BLADE, 0.24f, 0.16f, -0.11f, 0.06f, 0.22f, 0.03f, rxDeg = -14f, rzDeg = -52f, castShadows = false)
+
+        // Sculptural faceted prism head + floating crown diamond
+        attachMesh(headEntity, headMat, MeshKind.ROUNDED_BOX, 0f, eyeY, 0f, 0.24f, 0.24f, 0.22f, ryDeg = 45f)
+        attachMesh(headEntity, glowMat, MeshKind.BLADE, 0f, eyeY + 0.17f, 0f, 0.075f, 0.13f, 0.075f, castShadows = false)
+        attachMesh(eyeLeftEntity, eyeMat, MeshKind.BLADE, 0f, 0f, 0f, 0.044f, 0.052f, 0.022f, castShadows = false)
+        attachMesh(eyeRightEntity, eyeMat, MeshKind.BLADE, 0f, 0f, 0f, 0.044f, 0.052f, 0.022f, castShadows = false)
+        attachMesh(browLeftEntity, eyeMat, MeshKind.BOX, 0f, 0f, 0f, 0.050f, 0.010f, 0.012f, castShadows = false)
+        attachMesh(browRightEntity, eyeMat, MeshKind.BOX, 0f, 0f, 0f, 0.050f, 0.010f, 0.012f, castShadows = false)
+        attachMesh(mouthEntity, mouthMat, MeshKind.BLADE, 0f, 0f, 0f, 0.058f, 0.018f, 0.014f, rzDeg = 90f, castShadows = false)
+
+        // Geometric faceted shard arms & legs
+        for (sign in floatArrayOf(1f, -1f)) {
+            val armE = if (sign > 0f) armPlusEntity else armMinusEntity
+            val foreE = if (sign > 0f) forearmPlusEntity else forearmMinusEntity
+            attachMesh(armE, trimMat, MeshKind.BLADE, sign * 0.02f, -0.04f, 0f, 0.068f, 0.14f, 0.068f)
+            attachMesh(foreE, bodyMat, MeshKind.BLADE, sign * 0.02f, -0.06f, 0f, 0.058f, 0.14f, 0.058f, rxDeg = 180f)
+            attachMesh(foreE, glowMat, MeshKind.ROUNDED_BOX, sign * 0.02f, -0.12f, 0f, 0.044f, 0.044f, 0.044f, ryDeg = 45f, castShadows = false)
+        }
+        for (sign in floatArrayOf(1f, -1f)) {
+            val legE = if (sign > 0f) legPlusEntity else legMinusEntity
+            val shinE = if (sign > 0f) shinPlusEntity else shinMinusEntity
+            attachMesh(legE, bodyMat, MeshKind.BLADE, 0f, -0.06f, 0f, 0.072f, 0.14f, 0.072f)
+            attachMesh(shinE, trimMat, MeshKind.BLADE, 0f, -0.06f, 0f, 0.062f, 0.13f, 0.062f, rxDeg = 180f)
         }
     }
 
     private fun buildAdultGeometry(
         bodyMat: MaterialInstance,
+        headMat: MaterialInstance,
         trimMat: MaterialInstance,
-        visorMat: MaterialInstance,
+        visorMat: MaterialInstance?,
+        eyeMat: MaterialInstance,
+        mouthMat: MaterialInstance,
         glowMat: MaterialInstance
     ) {
         // Sculpted athletic pelvis + glowing belt trim + tapered capsule waist + chest armor + collar ring
@@ -224,16 +514,18 @@ class ProceduralPuppetActor(
         attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, 0.295f, 0.076f, 0.052f, 0.052f, 0.022f, castShadows = false)
         attachMesh(bodyEntity, trimMat, MeshKind.TORUS, 0f, 0.295f, 0.072f, 0.074f, 0.074f, 0.074f, rxDeg = 90f, castShadows = false)
 
-        // Sculpted jaw-contoured head + glossy visor + cheek trim
-        attachMesh(headEntity, bodyMat, MeshKind.CONTOURED_HEAD, 0f, 0.142f, 0f, 0.198f, 0.235f, 0.195f)
-        attachMesh(headEntity, visorMat, MeshKind.CONTOURED_HEAD, 0f, 0.142f, 0.050f, 0.162f, 0.128f, 0.105f, castShadows = false)
+        // Sculpted jaw-contoured head + optional glossy visor
+        attachMesh(headEntity, headMat, MeshKind.CONTOURED_HEAD, 0f, 0.142f, 0f, 0.198f, 0.235f, 0.195f)
+        if (visorMat != null) {
+            attachMesh(headEntity, visorMat, MeshKind.CONTOURED_HEAD, 0f, 0.142f, 0.050f, 0.162f, 0.128f, 0.105f, castShadows = false)
+        }
 
         // Facial features
-        attachMesh(eyeLeftEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.030f, 0.048f, 0.018f, castShadows = false)
-        attachMesh(eyeRightEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.030f, 0.048f, 0.018f, castShadows = false)
-        attachMesh(browLeftEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.042f, 0.011f, 0.012f, rzDeg = 90f, castShadows = false)
-        attachMesh(browRightEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.042f, 0.011f, 0.012f, rzDeg = 90f, castShadows = false)
-        attachMesh(mouthEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.014f, 0.012f, rzDeg = 90f, castShadows = false)
+        attachMesh(eyeLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.030f, 0.048f, 0.018f, castShadows = false)
+        attachMesh(eyeRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.030f, 0.048f, 0.018f, castShadows = false)
+        attachMesh(browLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.042f, 0.011f, 0.012f, rzDeg = 90f, castShadows = false)
+        attachMesh(browRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.042f, 0.011f, 0.012f, rzDeg = 90f, castShadows = false)
+        attachMesh(mouthEntity, mouthMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.014f, 0.012f, rzDeg = 90f, castShadows = false)
 
         // Articulated sculpted shoulders, tapered upper arms, forearms, wrist rings & hands
         for (sign in floatArrayOf(1f, -1f)) {
@@ -244,7 +536,7 @@ class ProceduralPuppetActor(
             attachMesh(foreE, trimMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.048f, 0.048f, 0.048f)
             attachMesh(foreE, bodyMat, MeshKind.TAPERED_LIMB, 0f, -0.084f, 0f, 0.048f, 0.168f, 0.048f)
             attachMesh(foreE, glowMat, MeshKind.TORUS, 0f, -0.145f, 0f, 0.044f, 0.044f, 0.044f, castShadows = false)
-            attachMesh(foreE, trimMat, MeshKind.CAPSULE, 0f, -0.175f, 0f, 0.044f, 0.056f, 0.040f)
+            attachMesh(foreE, headMat, MeshKind.CAPSULE, 0f, -0.175f, 0f, 0.044f, 0.056f, 0.040f)
         }
 
         // Articulated tapered thighs, knee guards, tapered shins & sleek glowing-sole boots
@@ -261,8 +553,11 @@ class ProceduralPuppetActor(
 
     private fun buildChibiGeometry(
         bodyMat: MaterialInstance,
+        headMat: MaterialInstance,
         trimMat: MaterialInstance,
-        visorMat: MaterialInstance,
+        visorMat: MaterialInstance?,
+        eyeMat: MaterialInstance,
+        mouthMat: MaterialInstance,
         glowMat: MaterialInstance
     ) {
         // Sleek sculpted chibi capsule torso + metallic collar + waist ring + glowing core
@@ -273,15 +568,17 @@ class ProceduralPuppetActor(
         attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, 0.195f, 0.082f, 0.062f, 0.062f, 0.026f, castShadows = false)
         attachMesh(bodyEntity, trimMat, MeshKind.TORUS, 0f, 0.195f, 0.078f, 0.086f, 0.086f, 0.086f, rxDeg = 90f, castShadows = false)
 
-        // Expressive contoured oval chibi head + curved glossy visor
-        attachMesh(headEntity, bodyMat, MeshKind.CONTOURED_HEAD, 0f, 0.190f, 0f, 0.318f, 0.305f, 0.280f)
-        attachMesh(headEntity, visorMat, MeshKind.CONTOURED_HEAD, 0f, 0.190f, 0.074f, 0.248f, 0.172f, 0.130f, castShadows = false)
+        // Expressive contoured oval chibi head + optional curved glossy visor
+        attachMesh(headEntity, headMat, MeshKind.CONTOURED_HEAD, 0f, 0.190f, 0f, 0.318f, 0.305f, 0.280f)
+        if (visorMat != null) {
+            attachMesh(headEntity, visorMat, MeshKind.CONTOURED_HEAD, 0f, 0.190f, 0.074f, 0.248f, 0.172f, 0.130f, castShadows = false)
+        }
 
-        attachMesh(eyeLeftEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.066f, 0.024f, castShadows = false)
-        attachMesh(eyeRightEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.066f, 0.024f, castShadows = false)
-        attachMesh(browLeftEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.056f, 0.013f, 0.015f, rzDeg = 90f, castShadows = false)
-        attachMesh(browRightEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.056f, 0.013f, 0.015f, rzDeg = 90f, castShadows = false)
-        attachMesh(mouthEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.064f, 0.019f, 0.016f, rzDeg = 90f, castShadows = false)
+        attachMesh(eyeLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.066f, 0.024f, castShadows = false)
+        attachMesh(eyeRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.046f, 0.066f, 0.024f, castShadows = false)
+        attachMesh(browLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.056f, 0.013f, 0.015f, rzDeg = 90f, castShadows = false)
+        attachMesh(browRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.056f, 0.013f, 0.015f, rzDeg = 90f, castShadows = false)
+        attachMesh(mouthEntity, mouthMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.064f, 0.019f, 0.016f, rzDeg = 90f, castShadows = false)
 
         for (sign in floatArrayOf(1f, -1f)) {
             val armE = if (sign > 0f) armPlusEntity else armMinusEntity
@@ -291,7 +588,7 @@ class ProceduralPuppetActor(
             attachMesh(foreE, trimMat, MeshKind.SPHERE, 0f, 0f, 0f, 0.052f, 0.052f, 0.052f)
             attachMesh(foreE, bodyMat, MeshKind.TAPERED_LIMB, 0f, -0.056f, 0f, 0.054f, 0.114f, 0.054f)
             attachMesh(foreE, glowMat, MeshKind.TORUS, 0f, -0.095f, 0f, 0.048f, 0.048f, 0.048f, castShadows = false)
-            attachMesh(foreE, trimMat, MeshKind.SPHERE, 0f, -0.118f, 0f, 0.056f, 0.056f, 0.056f)
+            attachMesh(foreE, headMat, MeshKind.SPHERE, 0f, -0.118f, 0f, 0.056f, 0.056f, 0.056f)
         }
 
         for (sign in floatArrayOf(1f, -1f)) {
@@ -307,8 +604,11 @@ class ProceduralPuppetActor(
 
     private fun buildBoxyGeometry(
         bodyMat: MaterialInstance,
+        headMat: MaterialInstance,
         trimMat: MaterialInstance,
-        visorMat: MaterialInstance,
+        visorMat: MaterialInstance?,
+        eyeMat: MaterialInstance,
+        mouthMat: MaterialInstance,
         glowMat: MaterialInstance
     ) {
         // Upgraded designer vinyl-toy beveled figurine
@@ -316,14 +616,16 @@ class ProceduralPuppetActor(
         attachMesh(bodyEntity, trimMat, MeshKind.TORUS, 0f, 0.49f, 0f, 0.16f, 0.20f, 0.16f)
         attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, 0.35f, 0.118f, 0.090f, 0.090f, 0.035f, castShadows = false)
 
-        attachMesh(headEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, 0.21f, 0f, 0.38f, 0.33f, 0.33f)
-        attachMesh(headEntity, visorMat, MeshKind.ROUNDED_BOX, 0f, 0.215f, 0.135f, 0.30f, 0.19f, 0.085f, castShadows = false)
+        attachMesh(headEntity, headMat, MeshKind.ROUNDED_BOX, 0f, 0.21f, 0f, 0.38f, 0.33f, 0.33f)
+        if (visorMat != null) {
+            attachMesh(headEntity, visorMat, MeshKind.ROUNDED_BOX, 0f, 0.215f, 0.135f, 0.30f, 0.19f, 0.085f, castShadows = false)
+        }
 
-        attachMesh(eyeLeftEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.058f, 0.074f, 0.026f, castShadows = false)
-        attachMesh(eyeRightEntity, glowMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.058f, 0.074f, 0.026f, castShadows = false)
-        attachMesh(browLeftEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
-        attachMesh(browRightEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
-        attachMesh(mouthEntity, glowMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.075f, 0.022f, 0.020f, castShadows = false)
+        attachMesh(eyeLeftEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.058f, 0.074f, 0.026f, castShadows = false)
+        attachMesh(eyeRightEntity, eyeMat, MeshKind.CAPSULE, 0f, 0f, 0f, 0.058f, 0.074f, 0.026f, castShadows = false)
+        attachMesh(browLeftEntity, eyeMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
+        attachMesh(browRightEntity, eyeMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.068f, 0.014f, 0.018f, castShadows = false)
+        attachMesh(mouthEntity, mouthMat, MeshKind.ROUNDED_BOX, 0f, 0f, 0f, 0.075f, 0.022f, 0.020f, castShadows = false)
 
         for (sign in floatArrayOf(1f, -1f)) {
             val armE = if (sign > 0f) armPlusEntity else armMinusEntity
@@ -331,7 +633,7 @@ class ProceduralPuppetActor(
             attachMesh(armE, trimMat, MeshKind.SPHERE, sign * 0.01f, 0.01f, 0f, 0.095f, 0.095f, 0.095f)
             attachMesh(armE, bodyMat, MeshKind.ROUNDED_BOX, sign * 0.055f, -0.055f, 0f, 0.088f, 0.115f, 0.088f)
             attachMesh(foreE, bodyMat, MeshKind.ROUNDED_BOX, sign * 0.055f, -0.052f, 0f, 0.082f, 0.105f, 0.082f)
-            attachMesh(foreE, trimMat, MeshKind.SPHERE, sign * 0.055f, -0.105f, 0f, 0.078f, 0.078f, 0.078f)
+            attachMesh(foreE, headMat, MeshKind.SPHERE, sign * 0.055f, -0.105f, 0f, 0.078f, 0.078f, 0.078f)
         }
 
         for (sign in floatArrayOf(1f, -1f)) {
@@ -345,29 +647,36 @@ class ProceduralPuppetActor(
 
     override fun setVoiceAura(phase: VoicePhase, energy: Float) {
         val g = glowMatInstance ?: return
+        val intensityScale = if (skinStyle == SkinStyle.NATURAL) 0.38f else 1.0f
         when (phase) {
             VoicePhase.LISTENING -> {
                 val r = 0.08f; val gr = 1.0f; val b = 0.72f
-                val bloom = 3.2f + energy * 2.4f
+                val bloom = (3.2f + energy * 2.4f) * intensityScale
                 g.setParameter("baseColor", r, gr, b, 1f)
                 g.setParameter("emissiveColor", r, gr, b, bloom)
             }
             VoicePhase.THINKING -> {
                 val r = 0.64f; val gr = 0.36f; val b = 1.0f
-                val bloom = 3.2f + energy * 1.2f
+                val bloom = (3.2f + energy * 1.2f) * intensityScale
                 g.setParameter("baseColor", r, gr, b, 1f)
                 g.setParameter("emissiveColor", r, gr, b, bloom)
             }
             VoicePhase.SPEAKING -> {
                 val r = member.accentRgb[0]; val gr = member.accentRgb[1]; val b = member.accentRgb[2]
-                val bloom = 2.9f + energy * 2.4f
+                val bloom = (2.9f + energy * 2.4f) * intensityScale
                 g.setParameter("baseColor", r, gr, b, 1f)
                 g.setParameter("emissiveColor", r, gr, b, bloom)
             }
             VoicePhase.IDLE -> {
                 val r = member.accentRgb[0]; val gr = member.accentRgb[1]; val b = member.accentRgb[2]
+                val baseBloom = when (skinStyle) {
+                    SkinStyle.NATURAL -> 0.55f
+                    SkinStyle.ANDROIDY -> 2.35f
+                    SkinStyle.ABSTRACT -> 3.10f
+                    SkinStyle.HOLO -> 2.75f
+                }
                 g.setParameter("baseColor", r, gr, b, 1f)
-                g.setParameter("emissiveColor", r, gr, b, 2.75f)
+                g.setParameter("emissiveColor", r, gr, b, baseBloom)
             }
         }
     }
@@ -452,7 +761,6 @@ class ProceduralPuppetActor(
                 attachMesh(headEntity, glowMat, MeshKind.BLADE, 0f, headTopY + 0.070f * hScale, 0f, 0.095f * hScale, 0.155f * hScale, 0.095f * hScale, castShadows = false)
                 attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, headTopY + 0.050f * hScale, 0f, 0.26f * hScale, 0.26f * hScale, 0.26f * hScale, rxDeg = 18f, castShadows = false)
             }
-            // --- 4 NEW v9.0 SURPRISE CAST MEMBERS ---
             CastMember.KAIRO -> {
                 // Mecha Striker: Iconic V-crest fin + dual swept cyber-wing thrusters
                 attachMesh(headEntity, glowMat, MeshKind.BLADE, -0.068f * hScale, headTopY + 0.032f * hScale, 0.055f * hScale, 0.042f * hScale, 0.17f * hScale, 0.035f * hScale, rzDeg = 54f, castShadows = false)
@@ -510,6 +818,16 @@ class ProceduralPuppetActor(
                 attachMesh(bodyEntity, bodyMat, MeshKind.ROUNDED_BOX, 0f, torsoMidY - 0.08f, torsoBackZ - 0.04f, 0.028f * hScale, 0.14f * hScale, 0.058f * hScale, rxDeg = -42f)
                 attachMesh(bodyEntity, bodyMat, MeshKind.BLADE, 0f, torsoMidY + 0.02f, torsoBackZ - 0.12f, 0.032f * hScale, 0.22f * hScale, 0.105f * hScale, rxDeg = -24f)
             }
+            CastMember.BUDDY -> {
+                // Kid-friendly Androidy Bot: Twin tilted bobble antennae + chunky rounded headphone ears + cheerful belly badge
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, -0.078f * hScale, headTopY + 0.042f * hScale, 0f, 0.024f * hScale, 0.12f * hScale, 0.024f * hScale, rzDeg = 22f)
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, 0.078f * hScale, headTopY + 0.042f * hScale, 0f, 0.024f * hScale, 0.12f * hScale, 0.024f * hScale, rzDeg = -22f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.105f * hScale, headTopY + 0.098f * hScale, 0f, 0.052f * hScale, 0.052f * hScale, 0.052f * hScale, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.105f * hScale, headTopY + 0.098f * hScale, 0f, 0.052f * hScale, 0.052f * hScale, 0.052f * hScale, castShadows = false)
+                attachMesh(headEntity, trimMat, MeshKind.SPHERE, -0.175f * hScale, eyeY, 0f, 0.078f * hScale, 0.095f * hScale, 0.082f * hScale)
+                attachMesh(headEntity, trimMat, MeshKind.SPHERE, 0.175f * hScale, eyeY, 0f, 0.078f * hScale, 0.095f * hScale, 0.082f * hScale)
+            }
+            CastMember.AURA, CastMember.PRISM -> Unit
         }
     }
 
@@ -593,15 +911,16 @@ class ProceduralPuppetActor(
         val eyeRightSy = max(0.08f, pose.eyeRightOpen)
         val gazeDx = pose.eyeGazeX * (eyeX * 0.28f)
         val gazeDy = pose.eyeGazeY * (eyeX * 0.18f)
-        setTrs(eyeLeftEntity, -eyeX + gazeDx, eyeY + gazeDy, eyeZ, 0f, 0f, 0f, 1f, eyeLeftSy, 1f)
-        setTrs(eyeRightEntity, eyeX + gazeDx, eyeY + gazeDy, eyeZ, 0f, 0f, 0f, 1f, eyeRightSy, 1f)
+        val naturalEyeOffsetZ = if (skinStyle == SkinStyle.NATURAL && member != CastMember.AURA && member != CastMember.PRISM) -0.008f else 0f
+        setTrs(eyeLeftEntity, -eyeX + gazeDx, eyeY + gazeDy, eyeZ + naturalEyeOffsetZ, 0f, 0f, 0f, 1f, eyeLeftSy, 1f)
+        setTrs(eyeRightEntity, eyeX + gazeDx, eyeY + gazeDy, eyeZ + naturalEyeOffsetZ, 0f, 0f, 0f, 1f, eyeRightSy, 1f)
 
-        setTrs(browLeftEntity, -eyeX + gazeDx * 0.4f, browBaseY + pose.browLeftLift, eyeZ + 0.002f, 0f, 0f, pose.browLeftTilt, 1f, 1f, 1f)
-        setTrs(browRightEntity, eyeX + gazeDx * 0.4f, browBaseY + pose.browRightLift, eyeZ + 0.002f, 0f, 0f, -pose.browRightTilt, 1f, 1f, 1f)
+        setTrs(browLeftEntity, -eyeX + gazeDx * 0.4f, browBaseY + pose.browLeftLift, eyeZ + 0.002f + naturalEyeOffsetZ, 0f, 0f, pose.browLeftTilt, 1f, 1f, 1f)
+        setTrs(browRightEntity, eyeX + gazeDx * 0.4f, browBaseY + pose.browRightLift, eyeZ + 0.002f + naturalEyeOffsetZ, 0f, 0f, -pose.browRightTilt, 1f, 1f, 1f)
 
         val mouthSx = 0.85f + pose.smile * 0.45f + pose.talkOpen * 0.45f
         val mouthSy = 0.55f + pose.smile * 0.30f + pose.talkOpen * 1.95f
-        setTrs(mouthEntity, 0f, mouthY + pose.smile * 0.006f, eyeZ - 0.002f, 0f, 0f, 0f, mouthSx, mouthSy, 1f)
+        setTrs(mouthEntity, 0f, mouthY + pose.smile * 0.006f, eyeZ - 0.002f + naturalEyeOffsetZ, 0f, 0f, 0f, mouthSx, mouthSy, 1f)
     }
 
     private fun setTrs(e: Int, tx: Float, ty: Float, tz: Float, rx: Float, ry: Float, rz: Float, sx: Float, sy: Float, sz: Float) {

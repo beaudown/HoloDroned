@@ -54,15 +54,16 @@ class VoiceAudioEngine(
 ) {
     @Volatile var voiceSource: VoiceSource = VoiceSource.OFFLINE_CHIRPS
     @Volatile var aiBackend: AiBackend = AiBackend.LOCAL_LLM
-    @Volatile var handsFreeEnabled: Boolean = false
+    @Volatile var handsFreeEnabled: Boolean = true
     @Volatile var talkAmplitude: Float = 0f; private set
     @Volatile var listenAmplitude: Float = 0f; private set
     @Volatile var isSpeaking: Boolean = false; private set
     @Volatile var isListeningNow: Boolean = false; private set
+    @Volatile private var userPausedListening: Boolean = false
     @Volatile private var rawMicRms: Float = 0f
     @Volatile private var speechStartSec: Double = 0.0
     @Volatile private var speechCadenceHz: Double = 5.4
-    @Volatile private var consecutiveErrors: Int = 0
+    @Volatile private var consecutiveHardErrors: Int = 0
 
     @Volatile var ambientSound: AmbientSound = AmbientSound.OFF; private set
     @Volatile private var ambientRunning: Boolean = false
@@ -75,8 +76,8 @@ class VoiceAudioEngine(
     private var recognizer: SpeechRecognizer? = null
 
     private val rearmRunnable = Runnable {
-        if (handsFreeEnabled && !isSpeaking && !isListeningNow) {
-            startListening()
+        if (handsFreeEnabled && !userPausedListening && !isSpeaking && !isListeningNow) {
+            startListening(fromAutoRearm = true)
         }
     }
 
@@ -93,15 +94,19 @@ class VoiceAudioEngine(
                     override fun onDone(utteranceId: String?) {
                         isSpeaking = false
                         talkAmplitude = 0f
-                        if (handsFreeEnabled) {
+                        if (handsFreeEnabled && !userPausedListening) {
                             mainHandler.removeCallbacks(rearmRunnable)
-                            mainHandler.postDelayed(rearmRunnable, 480L)
+                            mainHandler.postDelayed(rearmRunnable, 320L)
                         }
                     }
                     @Deprecated("Deprecated in Java")
                     override fun onError(utteranceId: String?) {
                         isSpeaking = false
                         talkAmplitude = 0f
+                        if (handsFreeEnabled && !userPausedListening) {
+                            mainHandler.removeCallbacks(rearmRunnable)
+                            mainHandler.postDelayed(rearmRunnable, 450L)
+                        }
                     }
                 })
             }
@@ -129,12 +134,12 @@ class VoiceAudioEngine(
     }
 
     fun speak(text: String) {
-        if (isListeningNow) stopListening()
+        if (isListeningNow) stopListening(byUser = false)
         if (voiceSource == VoiceSource.OFFLINE_CHIRPS) {
             playChirp(1.15f)
-            if (handsFreeEnabled) {
+            if (handsFreeEnabled && !userPausedListening) {
                 mainHandler.removeCallbacks(rearmRunnable)
-                mainHandler.postDelayed(rearmRunnable, 700L)
+                mainHandler.postDelayed(rearmRunnable, 550L)
             }
             return
         }
@@ -217,20 +222,32 @@ class VoiceAudioEngine(
         }
     }
 
-    fun startListening() {
+    fun resumeHandsFreeIfEnabled() {
+        if (!handsFreeEnabled || userPausedListening || isSpeaking || isListeningNow) return
+        mainHandler.removeCallbacks(rearmRunnable)
+        mainHandler.postDelayed(rearmRunnable, 450L)
+    }
+
+    fun startListening(fromAutoRearm: Boolean = false) {
         mainHandler.post {
             mainHandler.removeCallbacks(rearmRunnable)
             if (!SpeechRecognizer.isRecognitionAvailable(context)) return@post
-            if (isListeningNow) {
-                stopListening()
-                return@post
+            if (!fromAutoRearm) {
+                userPausedListening = false
+                if (isSpeaking) {
+                    runCatching { tts?.stop() }
+                    isSpeaking = false
+                    talkAmplitude = 0f
+                }
             }
-            recognizer?.destroy()
+            if (isListeningNow) return@post
+            runCatching { recognizer?.destroy() }
+            recognizer = null
             isListeningNow = true
             rawMicRms = 0.12f
             onPartialTranscript("")
             onListeningChanged(true)
-            playChirp(1.38f)
+            if (!fromAutoRearm) playChirp(1.38f)
 
             recognizer = SpeechRecognizer.createSpeechRecognizer(context).apply {
                 setRecognitionListener(object : RecognitionListener {
@@ -239,7 +256,7 @@ class VoiceAudioEngine(
                         onListeningChanged(true)
                     }
                     override fun onBeginningOfSpeech() {
-                        consecutiveErrors = 0
+                        consecutiveHardErrors = 0
                     }
                     override fun onRmsChanged(rmsdB: Float) {
                         rawMicRms = ((rmsdB + 2f) / 9f).coerceIn(0.06f, 1f)
@@ -255,21 +272,34 @@ class VoiceAudioEngine(
                         rawMicRms = 0f
                         onPartialTranscript("")
                         onListeningChanged(false)
-                        if (handsFreeEnabled && consecutiveErrors < 3 &&
-                            (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                        ) {
-                            consecutiveErrors++
-                            mainHandler.postDelayed(rearmRunnable, 900L)
+                        if (!handsFreeEnabled || userPausedListening || isSpeaking) return
+                        when (error) {
+                            SpeechRecognizer.ERROR_NO_MATCH,
+                            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                consecutiveHardErrors = 0
+                                mainHandler.postDelayed(rearmRunnable, 650L)
+                            }
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                            SpeechRecognizer.ERROR_CLIENT -> {
+                                if (consecutiveHardErrors < 4) {
+                                    consecutiveHardErrors++
+                                    mainHandler.postDelayed(rearmRunnable, 950L)
+                                }
+                            }
                         }
                     }
                     override fun onResults(results: Bundle?) {
                         isListeningNow = false
                         rawMicRms = 0f
-                        consecutiveErrors = 0
+                        consecutiveHardErrors = 0
                         onListeningChanged(false)
                         val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
                         onPartialTranscript("")
-                        if (!text.isNullOrBlank()) onTranscript(text)
+                        if (!text.isNullOrBlank()) {
+                            onTranscript(text)
+                        } else if (handsFreeEnabled && !userPausedListening && !isSpeaking) {
+                            mainHandler.postDelayed(rearmRunnable, 600L)
+                        }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
                         val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
@@ -280,16 +310,19 @@ class VoiceAudioEngine(
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 }
                 startListening(intent)
             }
         }
     }
 
-    fun stopListening() {
+    fun stopListening(byUser: Boolean = true) {
         mainHandler.post {
             mainHandler.removeCallbacks(rearmRunnable)
-            consecutiveErrors = 0
+            if (byUser) userPausedListening = true
+            consecutiveHardErrors = 0
             runCatching { recognizer?.stopListening() }
             runCatching { recognizer?.cancel() }
             isListeningNow = false

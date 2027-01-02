@@ -113,6 +113,7 @@ import com.holodroned.app.core.TrackingSource
 import com.holodroned.app.fold.HingeState
 import com.holodroned.app.render.BodyStyle
 import com.holodroned.app.render.CastMember
+import com.holodroned.app.render.SkinStyle
 import com.holodroned.app.render.GraphicsQuality
 import com.holodroned.app.render.StageMode
 import com.holodroned.app.render.StageTheme
@@ -155,6 +156,7 @@ fun HoloHud(
     activeMode: StageMode,
     activeCast: CastMember,
     bodyStyle: BodyStyle,
+    skinStyle: SkinStyle,
     motionStyle: MotionStyle,
     stageTheme: StageTheme,
     ambientSound: AmbientSound,
@@ -199,6 +201,7 @@ fun HoloHud(
     onSelectMode: (StageMode) -> Unit,
     onSelectCast: (CastMember) -> Unit,
     onSelectBodyStyle: (BodyStyle) -> Unit,
+    onSelectSkinStyle: (SkinStyle) -> Unit,
     onSelectMotionStyle: (MotionStyle) -> Unit,
     onSelectTheme: (StageTheme) -> Unit,
     onTogglePureBlack: (Boolean) -> Unit,
@@ -744,11 +747,16 @@ fun HoloHud(
                                 }
                             }
 
-                            // Style & Motion in one tidy card
-                            SectionCard("Silhouette & Movement") {
+                            // Style, Skin & Motion in one tidy card
+                            SectionCard("Silhouette, Skin & Movement") {
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     BodyStyle.entries.forEach { style ->
                                         SegmentedChoice(style.label, style == bodyStyle, { onSelectBodyStyle(style) }, Modifier.weight(1f))
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SkinStyle.entries.forEach { skin ->
+                                        SegmentedChoice(skin.label, skin == skinStyle, { onSelectSkinStyle(skin) }, Modifier.weight(1f))
                                     }
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

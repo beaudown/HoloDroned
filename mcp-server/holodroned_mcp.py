@@ -75,17 +75,22 @@ NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Doc
 SCREEN_REPORT_FILE = _SCRIPT_DIR / "last_screen_report.json"
 SOUL_FILE = Path(os.environ.get("HOLODRONED_SOUL_FILE", str(_SCRIPT_DIR / "SOUL.md")))
 UPDATES_DIR = Path(os.environ.get("HOLODRONED_UPDATES_DIR", str(_SCRIPT_DIR / "updates")))
+AUDIT_LOG_FILE = Path(os.environ.get("HOLODRONED_AUDIT_LOG", str(_SCRIPT_DIR / "audit_log.jsonl")))
+STATE_LOG_FILE = _SCRIPT_DIR / "STATE_AND_DECISION_LOG.md"
 _apk_sha_cache: dict[str, tuple[float, int, str]] = {}
 
 SYSTEM_PROMPT = (
     "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro / Hermes AI hub. "
-    "Embody your SOUL.md personality and demeanor naturally. Reply warmly in 1-2 short spoken sentences. Return ONLY valid JSON with keys:\n"
+    "Embody your SOUL.md personality and demeanor naturally. Reply warmly in 1-2 short spoken sentences. "
+    "PERMISSION RULE: Never assume silent permission for MacBook, system, destructive, permanent, or unrecorded actions. "
+    "When proposing any mac_action (other than read-only mac_status), explain clearly what you want to do and ask Michael to confirm; the hub holds the action until he approves. "
+    "Return ONLY valid JSON with keys:\n"
     "- reply (string): spoken response\n"
     "- gesture (string): one of wave, giggle, cheer, offer, appear, listen, think, nap\n"
     "- emotion (string): one of neutral, happy, curious, excited, calm, surprised\n"
     "- soul_growth (optional string or null): if the user shares a lasting preference, nickname, or trait for you to grow into, write 1 crisp sentence to save into SOUL.md; otherwise null\n"
     "- mac_action (optional object or null): {\"name\": \"open_app|volume|media|dark_mode|quick_note|web_search|mac_status\", \"arg\": \"...\"}\n"
-    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|set_body_style|set_motion_style|set_battery_saver|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
+    "- holo_action (optional object or null): {\"cmd\": \"set_cast|set_dance|set_mode|set_theme|set_ambient|set_body_style|set_skin_style|set_motion_style|set_battery_saver|spawn_lantern|toss_prop|roll_die|start_focus_macro|set_quality\", \"value\": \"...\"}"
 )
 
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -94,10 +99,77 @@ _bridge_loop: Optional[asyncio.AbstractEventLoop] = None
 _active_ws: Optional["_StdlibWebSocket"] = None
 _pending: dict[str, asyncio.Future] = {}
 _last_state: dict[str, Any] = {}
+_last_logged_state_sig: tuple[Any, ...] = ()
 _last_screen_report: dict[str, Any] = {}
 _chat_history: list[dict[str, str]] = []
 _MAX_HISTORY_TURNS = 12
 _low_batt_notified: bool = False
+_pending_mac_action: Optional[dict[str, Any]] = None
+_PENDING_ACTION_TTL_SEC = 120.0
+_READ_ONLY_MAC_ACTIONS = {"mac_status"}
+
+
+def _audit_log(
+    actor: str,
+    event: str,
+    details: Optional[dict[str, Any]] = None,
+    approved: Optional[bool] = None,
+    reason: str = "",
+) -> None:
+    """Append a structured JSONL audit event (timestamp, actor, event, approval, reason, details)."""
+    try:
+        AUDIT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds"),
+            "actor": actor,
+            "event": event,
+            "approved": approved,
+            "reason": reason,
+            "details": details or {},
+        }
+        with AUDIT_LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _read_audit_log(limit: int = 100) -> list[dict[str, Any]]:
+    try:
+        if not AUDIT_LOG_FILE.exists():
+            return []
+        lines = AUDIT_LOG_FILE.read_text(encoding="utf-8").splitlines()
+        out: list[dict[str, Any]] = []
+        for raw in lines[-max(1, min(limit, 500)):]:
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                out.append(json.loads(raw))
+            except Exception:
+                continue
+        return out
+    except Exception:
+        return []
+
+
+def _describe_mac_action(name: str, arg: str = "") -> str:
+    n = (name or "").strip().lower()
+    a = (arg or "").strip()
+    if n == "open_app":
+        return f"open {a} on your MacBook"
+    if n == "volume":
+        return f"change your MacBook volume ({a})"
+    if n == "media":
+        return f"control MacBook media playback ({a})"
+    if n == "dark_mode":
+        return "toggle Dark Mode on your MacBook"
+    if n == "quick_note":
+        return f"save the note '{a[:60]}' to HoloDroned_Notes.md"
+    if n == "web_search":
+        return f"open a browser search for '{a[:60]}' on your MacBook"
+    if n == "clear_memory":
+        return "permanently clear our rolling conversation memory"
+    return f"run Mac action '{n}' ({a})"
 
 
 # ---------------------------------------------------------------------------
@@ -258,6 +330,7 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
                 return
             apk_path = Path(apk_path_str)
             size = apk_path.stat().st_size
+            _audit_log("daemon", "ota_download", {"filename": apk_path.name, "size_bytes": size}, approved=True, reason="OTA APK requested by Fold 8")
             hdr = (
                 "HTTP/1.1 200 OK\r\n"
                 "Content-Type: application/vnd.android.package-archive\r\n"
@@ -282,6 +355,16 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             await _send_http_json(writer, "200 OK", {"ok": bool(soul_text), "file": str(SOUL_FILE), "content": soul_text})
             return
 
+        if method == "GET" and path == "/audit-log":
+            entries = await asyncio.to_thread(_read_audit_log, 100)
+            await _send_http_json(writer, "200 OK", {
+                "ok": True,
+                "count": len(entries),
+                "file": str(AUDIT_LOG_FILE),
+                "entries": entries,
+            })
+            return
+
         if method == "GET" and path == "/screen-report":
             report = _last_screen_report
             if not report and SCREEN_REPORT_FILE.exists():
@@ -302,7 +385,7 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             apk_info = await asyncio.to_thread(_find_latest_apk)
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v9.0-portable-ota-soul",
+                "version": "v9.2-portable-ota-soul-audit",
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
@@ -311,6 +394,9 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
                 "fold_connected": _active_ws is not None and not _active_ws.closed,
                 "has_screen_report": bool(_last_screen_report) or SCREEN_REPORT_FILE.exists(),
                 "soul_loaded": SOUL_FILE.exists(),
+                "audit_log_file": str(AUDIT_LOG_FILE),
+                "state_log_file": str(STATE_LOG_FILE),
+                "pending_action": _pending_mac_action["description"] if _pending_mac_action else None,
                 "ota_apk_available": bool(apk_info.get("available")),
                 "ota_apk_name": apk_info.get("filename", ""),
                 "history_turns": len(_chat_history) // 2,
@@ -319,8 +405,8 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             return
 
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v9.0 WS, OTA Update & Soul Hub",
-            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /screen-report", "POST /notify"],
+            "service": "HoloDroned v9.2 WS, OTA Update, Soul & Audit Hub",
+            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /audit-log", "GET /screen-report", "POST /notify"],
         })
         return
 
@@ -761,25 +847,38 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
         }
 
     if re.search(r"\b(clear memory|forget our chat|reset memory)\b", low):
-        _chat_history.clear()
-        return {
-            "reply": "Fresh slate! I cleared our conversation memory.",
-            "gesture": "wave",
-            "emotion": "calm",
-            "action_title": "Memory Cleared",
-            "action_detail": "Conversation history reset",
-        }
+        return {"mac_action": ("clear_memory", "")}
 
     if re.search(r"\b(deep work|focus macro|start deep work|focus session)\b", low):
-        _run_osascript("set volume output volume 20")
         return {
             "holo_action": {"cmd": "start_focus_macro"},
-            "reply": "Starting deep work mode: 25-minute timer, cozy lighting, and calm focus audio.",
+            "reply": "Starting deep work mode on your Fold: 25-minute timer, cozy lighting, and calm focus audio.",
             "gesture": "offer",
             "emotion": "calm",
             "action_title": "Deep Work Active",
-            "action_detail": "25m Focus + Night Light + Mac vol 20%",
+            "action_detail": "25m Focus + Night Light",
         }
+
+    skin_map = {
+        "natural skin": ("natural", "Natural"),
+        "realistic skin": ("natural", "Natural"),
+        "androidy skin": ("androidy", "Androidy"),
+        "toy skin": ("androidy", "Androidy"),
+        "abstract skin": ("abstract", "Art"),
+        "art skin": ("abstract", "Art"),
+        "holo skin": ("holo", "Holo"),
+        "hologram skin": ("holo", "Holo"),
+    }
+    for phrase, (skin_id, label) in skin_map.items():
+        if re.search(rf"\b{re.escape(phrase)}\b", low):
+            return {
+                "holo_action": {"cmd": "set_skin_style", "style": skin_id},
+                "reply": f"Switching model finish to {label}.",
+                "gesture": "appear",
+                "emotion": "happy",
+                "action_title": f"Skin → {label}",
+                "action_detail": "Material finish updated",
+            }
 
     theme_map = {
         "pure black": ("pure_black", "Pure Black"),
@@ -938,7 +1037,7 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(macbook status|mac status|battery|how is my mac|how's my mac)\b", low):
         return {"mac_action": ("mac_status", "")}
 
-    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex"):
+    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex", "orion", "pika", "buddy", "aura", "prism"):
         if re.search(rf"\b(switch to|summon|be|change to)\s+{cast}\b", low):
             return {
                 "holo_action": {"cmd": "set_cast", "name": cast},
@@ -1027,12 +1126,61 @@ def _http_post_json(url: str, body: dict[str, Any], timeout: float = 20.0) -> di
         return json.loads(resp.read().decode("utf-8"))
 
 
+def _stage_pending_action(act_name: str, act_arg: str, source: str, reason: str) -> dict[str, Any]:
+    global _pending_mac_action
+    desc = _describe_mac_action(act_name, act_arg)
+    _pending_mac_action = {
+        "name": act_name,
+        "arg": act_arg,
+        "description": desc,
+        "proposed_at": datetime.datetime.now(datetime.timezone.utc).timestamp(),
+        "source": source,
+        "reason": reason,
+    }
+    _audit_log(
+        "companion",
+        "action_proposed",
+        {"name": act_name, "arg": act_arg, "description": desc, "source": source},
+        approved=None,
+        reason=reason,
+    )
+    return {
+        "reply": f"Before I do that, should I {desc}? Say yes to confirm or cancel.",
+        "gesture": "listen",
+        "emotion": "curious",
+        "action_title": "Confirm Action",
+        "action_detail": desc[:64],
+        "action_ok": True,
+    }
+
+
 async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
-    fast = _fast_path_voice_router(user_text)
-    if fast is not None:
-        if "mac_action" in fast:
-            act_name, act_arg = fast["mac_action"]
-            res = await asyncio.to_thread(_execute_mac_action, act_name, act_arg)
+    global _pending_mac_action
+    now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+    low = user_text.strip().lower()
+
+    if _pending_mac_action is not None:
+        age = now_ts - float(_pending_mac_action.get("proposed_at", 0.0))
+        if age > _PENDING_ACTION_TTL_SEC:
+            _audit_log("daemon", "action_expired", _pending_mac_action, approved=False, reason="Confirmation window expired")
+            _pending_mac_action = None
+        elif re.match(r"^(yes|yeah|yep|yup|sure|confirm|approved|approve|go ahead|do it|proceed|please do|ok(?:ay)?(?:\s+do it)?)[.!]?$", low):
+            pending = _pending_mac_action
+            _pending_mac_action = None
+            _audit_log("user", "action_confirmed", pending, approved=True, reason="Explicit voice confirmation")
+            if pending["name"] == "clear_memory":
+                _chat_history.clear()
+                _audit_log("companion", "memory_cleared", {"history_turns": 0}, approved=True, reason="User confirmed memory clear")
+                return {
+                    "reply": "Done—I cleared our conversation memory.",
+                    "gesture": "wave",
+                    "emotion": "calm",
+                    "action_title": "Memory Cleared",
+                    "action_detail": "Confirmed by user",
+                    "action_ok": True,
+                }
+            res = await asyncio.to_thread(_execute_mac_action, pending["name"], pending["arg"])
+            _audit_log("companion", "action_executed", {"name": pending["name"], "arg": pending["arg"], "ok": res["ok"], "title": res["title"]}, approved=True, reason="User confirmed action")
             return {
                 "reply": res["reply"],
                 "gesture": res["gesture"],
@@ -1041,6 +1189,39 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
                 "action_detail": res["detail"],
                 "action_ok": res["ok"],
             }
+        elif re.match(r"^(no|nope|nah|cancel|stop|never\s*mind|don't|do not|abort|skip)[.!]?$", low):
+            pending = _pending_mac_action
+            _pending_mac_action = None
+            _audit_log("user", "action_cancelled", pending, approved=False, reason="User declined confirmation")
+            return {
+                "reply": "Cancelled—I didn't run that action.",
+                "gesture": "wave",
+                "emotion": "calm",
+                "action_title": "Action Cancelled",
+                "action_detail": pending["description"][:60],
+                "action_ok": True,
+            }
+        else:
+            _audit_log("daemon", "action_superseded", _pending_mac_action, approved=False, reason="New unrelated user turn")
+            _pending_mac_action = None
+
+    fast = _fast_path_voice_router(user_text)
+    if fast is not None:
+        if "mac_action" in fast:
+            act_name, act_arg = fast["mac_action"]
+            if act_name in _READ_ONLY_MAC_ACTIONS:
+                res = await asyncio.to_thread(_execute_mac_action, act_name, act_arg)
+                _audit_log("companion", "read_only_action", {"name": act_name, "arg": act_arg, "ok": res["ok"]}, approved=True, reason="Read-only telemetry check")
+                return {
+                    "reply": res["reply"],
+                    "gesture": res["gesture"],
+                    "emotion": res["emotion"],
+                    "action_title": res["title"],
+                    "action_detail": res["detail"],
+                    "action_ok": res["ok"],
+                }
+            return _stage_pending_action(act_name, act_arg, source="fast_path_voice", reason=f"Voice command: {user_text[:80]}")
+        _audit_log("companion", "holo_fast_action", {"user_text": user_text[:120], "holo_action": fast.get("holo_action")}, approved=True, reason="Direct on-stage visual change")
         return {
             "reply": fast["reply"],
             "gesture": fast["gesture"],
@@ -1083,7 +1264,9 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
         reply_text = str(parsed.get("reply", raw))
         growth_note = parsed.get("soul_growth")
         if isinstance(growth_note, str) and growth_note.strip():
-            await asyncio.to_thread(_append_soul_growth, growth_note)
+            added = await asyncio.to_thread(_append_soul_growth, growth_note)
+            if added:
+                _audit_log("companion", "soul_evolved", {"note": growth_note.strip()}, approved=True, reason="Learned preference from conversation")
         _chat_history.append({"role": "user", "content": user_text})
         _chat_history.append({"role": "assistant", "content": reply_text})
         if len(_chat_history) > 2 * _MAX_HISTORY_TURNS:
@@ -1096,15 +1279,29 @@ async def _query_ai(user_text: str, backend: str) -> dict[str, Any]:
         }
         mac_act = parsed.get("mac_action")
         if isinstance(mac_act, dict) and mac_act.get("name"):
-            res = await asyncio.to_thread(_execute_mac_action, str(mac_act["name"]), str(mac_act.get("arg", "")))
-            out["action_title"] = res["title"]
-            out["action_detail"] = res["detail"]
-            out["action_ok"] = res["ok"]
+            act_name = str(mac_act["name"])
+            act_arg = str(mac_act.get("arg", ""))
+            if act_name.strip().lower() in _READ_ONLY_MAC_ACTIONS:
+                res = await asyncio.to_thread(_execute_mac_action, act_name, act_arg)
+                _audit_log("companion", "read_only_action", {"name": act_name, "arg": act_arg, "ok": res["ok"]}, approved=True, reason="Read-only telemetry check")
+                out["action_title"] = res["title"]
+                out["action_detail"] = res["detail"]
+                out["action_ok"] = res["ok"]
+            else:
+                staged = _stage_pending_action(act_name, act_arg, source=backend, reason=f"LLM proposed action for: {user_text[:80]}")
+                out["reply"] = staged["reply"]
+                out["gesture"] = staged["gesture"]
+                out["emotion"] = staged["emotion"]
+                out["action_title"] = staged["action_title"]
+                out["action_detail"] = staged["action_detail"]
+                out["action_ok"] = True
         holo_act = parsed.get("holo_action")
         if isinstance(holo_act, dict) and holo_act.get("cmd"):
             out["holo_action"] = holo_act
+        _audit_log("companion", "voice_turn", {"backend": backend, "user_text": user_text[:140], "reply": out["reply"][:140], "holo_action": holo_act}, approved=True, reason="Voice reply completed")
         return out
     except Exception as exc:
+        _audit_log("daemon", "ai_backend_error", {"backend": backend, "error": type(exc).__name__}, approved=None, reason="LLM backend unreachable")
         return {
             "reply": f"I heard you, though my MacBook AI backend wasn't reachable ({type(exc).__name__}).",
             "gesture": "wave",
@@ -1140,8 +1337,9 @@ async def _telemetry_pusher(websocket: _StdlibWebSocket) -> None:
 
 
 async def _ws_handler(websocket: _StdlibWebSocket) -> None:
-    global _active_ws, _last_state, _last_screen_report
+    global _active_ws, _last_state, _last_screen_report, _last_logged_state_sig
     _active_ws = websocket
+    _audit_log("fold8", "ws_connected", {"host": socket.gethostname()}, approved=True, reason="Galaxy Z Fold 8 WebSocket connected")
     telem_task = asyncio.create_task(_telemetry_pusher(websocket))
     try:
         while True:
@@ -1152,14 +1350,44 @@ async def _ws_handler(websocket: _StdlibWebSocket) -> None:
             mtype = msg.get("type")
             if mtype == "state":
                 _last_state = msg
+                sig = (
+                    msg.get("actor"),
+                    msg.get("body_style"),
+                    msg.get("skin_style"),
+                    msg.get("motion_style"),
+                    msg.get("theme"),
+                    msg.get("mode"),
+                    msg.get("battery_saver"),
+                    msg.get("dance"),
+                )
+                if sig != _last_logged_state_sig:
+                    _last_logged_state_sig = sig
+                    _audit_log("fold8", "state_changed", {
+                        "actor": msg.get("actor"),
+                        "body_style": msg.get("body_style"),
+                        "skin_style": msg.get("skin_style"),
+                        "motion_style": msg.get("motion_style"),
+                        "theme": msg.get("theme"),
+                        "mode": msg.get("mode"),
+                        "battery_saver": msg.get("battery_saver"),
+                        "dance": msg.get("dance"),
+                    }, approved=True, reason="Fold 8 active stage state updated")
             elif mtype == "screen_report":
                 _last_screen_report = msg
                 try:
                     SCREEN_REPORT_FILE.write_text(json.dumps(msg, indent=2), encoding="utf-8")
+                    _audit_log("fold8", "screen_report_received", {
+                        "width_px": msg.get("width_px"),
+                        "height_px": msg.get("height_px"),
+                        "screen_width_m": msg.get("screen_width_m"),
+                        "screen_height_m": msg.get("screen_height_m"),
+                        "fold_angle": msg.get("fold_angle"),
+                    }, approved=True, reason="Calibration data received from Fold 8")
                 except Exception:
                     pass
             elif mtype == "mac_action":
                 res = await asyncio.to_thread(_execute_mac_action, msg.get("name", ""), msg.get("arg", ""))
+                _audit_log("user", "ui_mac_action", {"name": msg.get("name", ""), "arg": msg.get("arg", ""), "ok": res["ok"]}, approved=True, reason="Direct button tap in Fold 8 HUD")
                 await websocket.send(json.dumps({
                     "cmd": "action_result",
                     "action_title": res["title"],
@@ -1190,6 +1418,7 @@ async def _ws_handler(websocket: _StdlibWebSocket) -> None:
         telem_task.cancel()
         if _active_ws is websocket:
             _active_ws = None
+        _audit_log("fold8", "ws_disconnected", {}, approved=None, reason="Fold 8 WebSocket closed")
 
 
 async def _send_cmd(payload: dict[str, Any], timeout: float = 4.0) -> dict[str, Any]:
@@ -1278,6 +1507,19 @@ def set_theme(theme: str = "pure_black") -> dict[str, Any]:
 def set_body_style(style: str = "chibi") -> dict[str, Any]:
     """Switch character silhouette profile: chibi (slender stylized), adult (tall slender), or boxy (classic)."""
     return _call_bridge({"cmd": "set_body_style", "style": style})
+
+
+@mcp.tool()
+def set_skin_style(style: str = "holo") -> dict[str, Any]:
+    """Switch character material/skin finish: holo, natural, androidy, or abstract."""
+    return _call_bridge({"cmd": "set_skin_style", "style": style})
+
+
+@mcp.tool()
+def get_audit_log(limit: int = 50) -> dict[str, Any]:
+    """Return recent timestamped audit log entries (who did what, why, and approval status) for multi-agent handoff."""
+    entries = _read_audit_log(limit)
+    return {"ok": True, "count": len(entries), "file": str(AUDIT_LOG_FILE), "entries": entries}
 
 
 @mcp.tool()
@@ -1372,7 +1614,7 @@ def roll_die(sides: int = 6) -> dict[str, Any]:
 
 @mcp.tool()
 def set_cast(name: str = "pim") -> dict[str, Any]:
-    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, or vex."""
+    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, vex, orion, pika, buddy, aura, or prism."""
     return _call_bridge({"cmd": "set_cast", "name": name})
 
 
