@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """
-HoloDroned v7 MacBook MCP Server + Proactive Companion Hub (Zero-Dependency Daemon Mode)
+HoloDroned v9.4 MacBook MCP Server + Proactive Companion Hub & Control UI (Zero-Dependency Daemon Mode)
 - Live WebSocket bridge to Galaxy Z Fold 8 (ws://0.0.0.0:8765) using stdlib asyncio RFC 6455
-- Built-in HTTP Webhook (POST /notify) & Health Check (GET /health) on port 8765
+- Modern High-Contrast Dark Control UI (GET / and GET /ui) with Start / Stop / Start Over / Custom Configure
+- Built-in HTTP Webhook (POST /notify), OTA APK Delivery, SOUL.md, Audit Log, & Calibration Sync
 - Rolling 12-turn conversation memory + automatic HoloDroned_Notes.md context injection
-- Proactive MacBook low-battery (<15%) 3D alert + One-Command Deep Work macro
-- Direct MacBook Voice Actions + v7 3D Stage Themes, 3D Die/Coin Roll, & Ambient Soundscapes
 """
 
 import asyncio
@@ -75,11 +74,59 @@ NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Doc
 SCREEN_REPORT_FILE = _SCRIPT_DIR / "last_screen_report.json"
 SCREEN_REPORTS_BY_POSTURE_FILE = _SCRIPT_DIR / "screen_reports_by_posture.json"
 CALIBRATION_PROFILE_FILE = _SCRIPT_DIR / "calibration_profile.json"
+DAEMON_CONFIG_FILE = _SCRIPT_DIR / "daemon_config.json"
+CONTROL_UI_FILE = _SCRIPT_DIR / "control_ui.html"
 SOUL_FILE = Path(os.environ.get("HOLODRONED_SOUL_FILE", str(_SCRIPT_DIR / "SOUL.md")))
 UPDATES_DIR = Path(os.environ.get("HOLODRONED_UPDATES_DIR", str(_SCRIPT_DIR / "updates")))
 AUDIT_LOG_FILE = Path(os.environ.get("HOLODRONED_AUDIT_LOG", str(_SCRIPT_DIR / "audit_log.jsonl")))
 STATE_LOG_FILE = _SCRIPT_DIR / "STATE_AND_DECISION_LOG.md"
 _apk_sha_cache: dict[str, tuple[float, int, str]] = {}
+_started_at: float = datetime.datetime.now(datetime.timezone.utc).timestamp()
+_bridge_enabled: bool = True
+_DEFAULT_LOCAL_LLM_URL = LOCAL_LLM_URL
+_DEFAULT_LOCAL_LLM_MODEL = LOCAL_LLM_MODEL
+_DEFAULT_GEMINI_MODEL = GEMINI_MODEL
+_PUBLIC_HOST_OVERRIDE = os.environ.get("HOLODRONED_PUBLIC_HOST", "").strip()
+
+
+def _load_daemon_config() -> dict[str, Any]:
+    global LOCAL_LLM_URL, LOCAL_LLM_MODEL, GEMINI_MODEL, _PUBLIC_HOST_OVERRIDE
+    cfg: dict[str, Any] = {
+        "local_llm_url": _DEFAULT_LOCAL_LLM_URL,
+        "local_llm_model": _DEFAULT_LOCAL_LLM_MODEL,
+        "gemini_model": _DEFAULT_GEMINI_MODEL,
+        "public_host": os.environ.get("HOLODRONED_PUBLIC_HOST", "").strip(),
+    }
+    if DAEMON_CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(DAEMON_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                for k in ("local_llm_url", "local_llm_model", "gemini_model", "public_host"):
+                    if k in loaded and isinstance(loaded[k], str):
+                        cfg[k] = loaded[k].strip()
+        except Exception:
+            pass
+    LOCAL_LLM_URL = cfg["local_llm_url"] or _DEFAULT_LOCAL_LLM_URL
+    LOCAL_LLM_MODEL = cfg["local_llm_model"] or _DEFAULT_LOCAL_LLM_MODEL
+    GEMINI_MODEL = cfg["gemini_model"] or _DEFAULT_GEMINI_MODEL
+    _PUBLIC_HOST_OVERRIDE = cfg["public_host"]
+    if _PUBLIC_HOST_OVERRIDE:
+        os.environ["HOLODRONED_PUBLIC_HOST"] = _PUBLIC_HOST_OVERRIDE
+    else:
+        os.environ.pop("HOLODRONED_PUBLIC_HOST", None)
+    return cfg
+
+
+def _save_daemon_config(updates: dict[str, Any]) -> dict[str, Any]:
+    cur = _load_daemon_config()
+    for k in ("local_llm_url", "local_llm_model", "gemini_model", "public_host"):
+        if k in updates and isinstance(updates[k], str):
+            cur[k] = updates[k].strip()
+    DAEMON_CONFIG_FILE.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    return _load_daemon_config()
+
+
+_load_daemon_config()
 
 SYSTEM_PROMPT = (
     "You are a tiny, expressive 3D hologram companion living on a Galaxy Z Fold 8, connected to the user's MacBook Pro / Hermes AI hub. "
@@ -178,8 +225,18 @@ def _record_screen_report(report: dict[str, Any], source: str = "websocket") -> 
     enriched = dict(report)
     enriched["received_at"] = now_iso
     enriched["transport"] = source
+    w_px_val = enriched.get("width_px") or enriched.get("surface_w_px") or enriched.get("display_w_px")
+    h_px_val = enriched.get("height_px") or enriched.get("surface_h_px") or enriched.get("display_h_px")
+    ang_val = enriched.get("fold_angle") if enriched.get("fold_angle") is not None else enriched.get("hinge_angle_deg")
+    if w_px_val is not None:
+        enriched["width_px"] = w_px_val
+    if h_px_val is not None:
+        enriched["height_px"] = h_px_val
+    if ang_val is not None:
+        enriched["fold_angle"] = ang_val
     _last_screen_report = enriched
-    posture = str(enriched.get("posture") or ("stage" if float(enriched.get("fold_angle", 180.0)) < 160.0 else "flat_normal")).lower()
+    ang_float = float(ang_val) if ang_val is not None else 180.0
+    posture = str(enriched.get("posture") or ("stage" if ang_float < 160.0 else "flat_normal")).lower()
     try:
         SCREEN_REPORT_FILE.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
     except Exception:
@@ -200,13 +257,14 @@ def _record_screen_report(report: dict[str, Any], source: str = "websocket") -> 
     prof = _load_calibration_profile()
     obs = prof.get("observed_postures") if isinstance(prof.get("observed_postures"), dict) else {}
     obs[posture] = {
-        "width_px": enriched.get("width_px"),
-        "height_px": enriched.get("height_px"),
+        "device_model": enriched.get("device_model"),
+        "width_px": w_px_val,
+        "height_px": h_px_val,
         "xdpi": enriched.get("xdpi"),
         "ydpi": enriched.get("ydpi"),
         "screen_width_m": enriched.get("screen_width_m"),
         "screen_height_m": enriched.get("screen_height_m"),
-        "fold_angle": enriched.get("fold_angle"),
+        "fold_angle": ang_val,
         "split_ratio": enriched.get("split_ratio"),
         "hinge_bounds_px": enriched.get("hinge_bounds_px"),
         "hinge_separating": enriched.get("hinge_separating"),
@@ -220,9 +278,9 @@ def _record_screen_report(report: dict[str, Any], source: str = "websocket") -> 
         CALIBRATION_PROFILE_FILE.write_text(json.dumps(prof, indent=2), encoding="utf-8")
     except Exception:
         pass
-    w_px = enriched.get("width_px", "?")
-    h_px = enriched.get("height_px", "?")
-    ang = enriched.get("fold_angle", "?")
+    w_px = w_px_val if w_px_val is not None else "?"
+    h_px = h_px_val if h_px_val is not None else "?"
+    ang = ang_val if ang_val is not None else "?"
     summary = f"{posture} {w_px}x{h_px} @ {ang} deg ({source})"
     _audit_log(
         "fold8",
@@ -230,11 +288,11 @@ def _record_screen_report(report: dict[str, Any], source: str = "websocket") -> 
         {
             "posture": posture,
             "transport": source,
-            "width_px": enriched.get("width_px"),
-            "height_px": enriched.get("height_px"),
+            "width_px": w_px_val,
+            "height_px": h_px_val,
             "screen_width_m": enriched.get("screen_width_m"),
             "screen_height_m": enriched.get("screen_height_m"),
-            "fold_angle": enriched.get("fold_angle"),
+            "fold_angle": ang_val,
             "hinge_bounds_px": enriched.get("hinge_bounds_px"),
         },
         approved=True,
@@ -348,12 +406,41 @@ async def _send_http_json(writer: asyncio.StreamWriter, status: str, payload: di
     resp = (
         f"HTTP/1.1 {status}\r\n"
         "Content-Type: application/json\r\n"
+        "Cache-Control: no-store\r\n"
         f"Content-Length: {len(body)}\r\n"
         "Connection: close\r\n\r\n"
     ).encode("ascii") + body
-    writer.write(resp)
-    await writer.drain()
-    writer.close()
+    try:
+        writer.write(resp)
+        await writer.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def _send_http_html(writer: asyncio.StreamWriter, status: str, html_text: str) -> None:
+    body = html_text.encode("utf-8")
+    resp = (
+        f"HTTP/1.1 {status}\r\n"
+        "Content-Type: text/html; charset=utf-8\r\n"
+        "Cache-Control: no-store\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: close\r\n\r\n"
+    ).encode("ascii") + body
+    try:
+        writer.write(resp)
+        await writer.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
 
 
 async def _deliver_notification(data: dict[str, Any]) -> dict[str, Any]:
@@ -376,6 +463,7 @@ async def _deliver_notification(data: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    global _bridge_enabled, _pending_mac_action, _active_ws, _started_at
     try:
         raw_req = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5.0)
     except Exception:
@@ -498,15 +586,127 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             })
             return
 
+        if method == "GET" and path == "/api/config":
+            cfg = await asyncio.to_thread(_load_daemon_config)
+            cal = await asyncio.to_thread(_load_calibration_profile)
+            await _send_http_json(writer, "200 OK", {"ok": True, "config": cfg, "calibration": cal})
+            return
+
+        if method == "POST" and path == "/api/config":
+            content_len = int(headers.get("content-length", "0") or "0")
+            body_bytes = await reader.readexactly(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+            except Exception:
+                await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": "Invalid JSON"})
+                return
+            cfg_in = data.get("config") if isinstance(data, dict) else None
+            cal_in = data.get("calibration") if isinstance(data, dict) else None
+            cfg = await asyncio.to_thread(_save_daemon_config, cfg_in if isinstance(cfg_in, dict) else {})
+            cal = await asyncio.to_thread(_load_calibration_profile)
+            if isinstance(cal_in, dict):
+                for k in ("screen_width_m", "screen_height_m", "calibration_offset", "neutral_eye_z_m"):
+                    if k in cal_in:
+                        cal[k] = cal_in[k]
+                if "auto_apply" in cal_in:
+                    cal["auto_apply"] = bool(cal_in["auto_apply"])
+                cal["updated_at"] = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+                CALIBRATION_PROFILE_FILE.write_text(json.dumps(cal, indent=2), encoding="utf-8")
+                if _active_ws is not None and not _active_ws.closed and any(cal.get(k) is not None for k in ("screen_width_m", "screen_height_m", "calibration_offset", "neutral_eye_z_m")):
+                    try:
+                        await _active_ws.send(json.dumps({
+                            "cmd": "set_calibration_profile",
+                            "screen_width_m": cal.get("screen_width_m"),
+                            "screen_height_m": cal.get("screen_height_m"),
+                            "calibration_offset": cal.get("calibration_offset"),
+                            "neutral_eye_z_m": cal.get("neutral_eye_z_m"),
+                        }))
+                    except Exception:
+                        pass
+            _audit_log("ui", "config_updated", {"config": cfg, "auto_apply": cal.get("auto_apply")}, approved=True, reason="Updated via Control UI")
+            await _send_http_json(writer, "200 OK", {"ok": True, "message": "Configuration saved and applied.", "config": cfg, "calibration": cal})
+            return
+
+        if method == "POST" and path == "/api/control":
+            content_len = int(headers.get("content-length", "0") or "0")
+            body_bytes = await reader.readexactly(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+            except Exception:
+                await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": "Invalid JSON"})
+                return
+            action = str((data or {}).get("action", "")).strip().lower()
+            if action == "start":
+                _bridge_enabled = True
+                _audit_log("ui", "daemon_started", {}, approved=True, reason="Bridge resumed from Control UI")
+                await _send_http_json(writer, "200 OK", {"ok": True, "bridge_enabled": True, "message": "Daemon started. Listening for Galaxy Z Fold 8."})
+                return
+            if action == "stop":
+                _bridge_enabled = False
+                if _active_ws is not None and not _active_ws.closed:
+                    await _active_ws.close()
+                    _active_ws = None
+                _audit_log("ui", "daemon_stopped", {}, approved=True, reason="Bridge paused from Control UI")
+                await _send_http_json(writer, "200 OK", {"ok": True, "bridge_enabled": False, "message": "Daemon stopped. Bridge paused cleanly."})
+                return
+            if action == "restart":
+                _bridge_enabled = True
+                _pending_mac_action = None
+                _chat_history.clear()
+                _apk_sha_cache.clear()
+                _started_at = datetime.datetime.now(datetime.timezone.utc).timestamp()
+                if _active_ws is not None and not _active_ws.closed:
+                    await _active_ws.close()
+                    _active_ws = None
+                await asyncio.to_thread(_load_daemon_config)
+                await asyncio.to_thread(_load_calibration_profile)
+                await asyncio.to_thread(_find_latest_apk)
+                _audit_log("ui", "daemon_restarted", {}, approved=True, reason="Start Over triggered from Control UI")
+                await _send_http_json(writer, "200 OK", {"ok": True, "bridge_enabled": True, "message": "Started over: reloaded config, calibration, OTA, and reset bridge."})
+                return
+            await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": f"Unknown control action: {action}"})
+            return
+
+        if method == "POST" and path == "/api/pending-action":
+            content_len = int(headers.get("content-length", "0") or "0")
+            body_bytes = await reader.readexactly(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+            except Exception:
+                await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": "Invalid JSON"})
+                return
+            decision = str((data or {}).get("decision", "")).strip().lower()
+            if _pending_mac_action is None:
+                await _send_http_json(writer, "200 OK", {"ok": True, "message": "No pending action to resolve."})
+                return
+            pending = _pending_mac_action
+            _pending_mac_action = None
+            if decision == "approve":
+                _audit_log("ui", "action_confirmed", pending, approved=True, reason="Approved from Control UI")
+                if pending["name"] == "clear_memory":
+                    _chat_history.clear()
+                    await _send_http_json(writer, "200 OK", {"ok": True, "message": "Conversation memory cleared."})
+                    return
+                res = await asyncio.to_thread(_execute_mac_action, pending["name"], pending["arg"])
+                _audit_log("companion", "action_executed", {"name": pending["name"], "arg": pending["arg"], "ok": res["ok"], "title": res["title"]}, approved=True, reason="Approved from Control UI")
+                await _send_http_json(writer, "200 OK", {"ok": res["ok"], "message": res["title"] + ": " + res["detail"]})
+                return
+            _audit_log("ui", "action_cancelled", pending, approved=False, reason="Denied from Control UI")
+            await _send_http_json(writer, "200 OK", {"ok": True, "message": "Pending action denied."})
+            return
+
         if method == "GET" and path == "/health":
             telem = await asyncio.to_thread(_get_mac_telemetry)
             ips = await asyncio.to_thread(_detect_host_ips)
             apk_info = await asyncio.to_thread(_find_latest_apk)
             prof = await asyncio.to_thread(_load_calibration_profile)
             obs_postures = list(prof.get("observed_postures", {}).keys()) if isinstance(prof.get("observed_postures"), dict) else []
+            uptime = max(0, int(datetime.datetime.now(datetime.timezone.utc).timestamp() - _started_at))
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v9.3-portable-ota-soul-audit-cal",
+                "version": "v9.4-portable-ota-soul-audit-cal-ui",
+                "bridge_enabled": _bridge_enabled,
+                "uptime_sec": uptime,
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
@@ -527,10 +727,21 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             })
             return
 
+        accept_hdr = headers.get("accept", "").lower()
+        if method == "GET" and (path == "/ui" or (path == "/" and "text/html" in accept_hdr)):
+            if CONTROL_UI_FILE.exists():
+                html_text = await asyncio.to_thread(CONTROL_UI_FILE.read_text, "utf-8")
+                await _send_http_html(writer, "200 OK", html_text)
+                return
+
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v9.3 WS, OTA Update, Soul, Audit & Calibration Hub",
-            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /audit-log", "GET /screen-report", "POST /screen-report", "GET /calibration-profile", "POST /notify"],
+            "service": "HoloDroned v9.4 WS, OTA Update, Soul, Audit, Calibration & Control UI Hub",
+            "endpoints": ["ws://host:8765", "GET /ui", "GET /health", "GET /api/config", "POST /api/config", "POST /api/control", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /audit-log", "GET /screen-report", "POST /screen-report", "GET /calibration-profile", "POST /notify"],
         })
+        return
+
+    if not _bridge_enabled:
+        await _send_http_json(writer, "503 Service Unavailable", {"ok": False, "error": "HoloDroned bridge is stopped. Click Start in Control UI."})
         return
 
     accept = base64.b64encode(hashlib.sha1((ws_key + _WS_MAGIC).encode("ascii")).digest()).decode("ascii")
@@ -540,8 +751,15 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
         "Connection: Upgrade\r\n"
         f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
     )
-    writer.write(resp.encode("ascii"))
-    await writer.drain()
+    try:
+        writer.write(resp.encode("ascii"))
+        await writer.drain()
+    except (BrokenPipeError, ConnectionResetError, OSError):
+        try:
+            writer.close()
+        except Exception:
+            pass
+        return
 
     ws = _StdlibWebSocket(reader, writer)
     try:
@@ -1160,7 +1378,7 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(macbook status|mac status|battery|how is my mac|how's my mac)\b", low):
         return {"mac_action": ("mac_status", "")}
 
-    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex", "orion", "pika", "buddy", "aura", "prism", "atlas", "mochi"):
+    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex", "orion", "pika", "buddy", "aura", "prism", "atlas", "mochi", "zeph"):
         if re.search(rf"\b(switch to|summon|be|change to)\s+{cast}\b", low):
             return {
                 "holo_action": {"cmd": "set_cast", "name": cast},
@@ -1786,7 +2004,7 @@ def roll_die(sides: int = 6) -> dict[str, Any]:
 
 @mcp.tool()
 def set_cast(name: str = "pim") -> dict[str, Any]:
-    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, vex, orion, pika, buddy, aura, prism, atlas, or mochi."""
+    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, vex, orion, pika, buddy, aura, prism, atlas, mochi, or zeph."""
     return _call_bridge({"cmd": "set_cast", "name": name})
 
 
@@ -1840,8 +2058,8 @@ if __name__ == "__main__":
         ips = _detect_host_ips()
         ts = ips.get("tailscale_ip") or ips.get("lan_ip") or "localhost"
         print(
-            f"HoloDroned v9.0 Portable WS/OTA/Soul bridge ({_OS_NAME}) listening on "
-            f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT})",
+            f"HoloDroned v9.4 Portable WS/OTA/Soul/Audit/Calibration/UI hub ({_OS_NAME}) listening on "
+            f"ws://{WS_HOST}:{WS_PORT} (Tailscale/LAN: ws://{ts}:{WS_PORT}, UI on port {WS_PORT})",
             flush=True,
         )
         _start_ws_thread()
