@@ -134,8 +134,8 @@ class MainActivity : ComponentActivity() {
     private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
-    private var installedVersionName by mutableStateOf("9.3.0")
-    private var installedVersionCode by mutableIntStateOf(93)
+    private var installedVersionName by mutableStateOf("9.4.0")
+    private var installedVersionCode by mutableIntStateOf(94)
     private var updateInfo by mutableStateOf(UpdateInfo())
     private var updateBusy by mutableStateOf(false)
     private var updateProgress by mutableFloatStateOf(0f)
@@ -216,7 +216,8 @@ class MainActivity : ComponentActivity() {
             val (_, msg) = AppUpdater.downloadAndInstall(
                 context = this@MainActivity,
                 serverUrl = bestDaemonUrl(),
-                expectedSha256 = updateInfo.sha256
+                expectedSha256 = updateInfo.sha256,
+                suggestedFilename = updateInfo.filename
             ) { pct, label ->
                 runOnUiThread {
                     updateProgress = pct

@@ -89,3 +89,12 @@
 2. **When `last_screen_report.json` arrives:** Inspect `width_px`, `height_px`, `xdpi`, `ydpi`, `screen_width_m`, `screen_height_m`, and `fold_angle`, then update any hard-coded Fold 8 defaults in `HoloRenderer.kt` if they deviate from real hardware measurements — and log the calibration entry in Section 3 above.
 3. **Every release iteration:** Preserve the standing rule of **+1 to 3 diverse new characters** (and never spoil the 4 surprise v9.0 characters in chat).
 4. **Always keep synced:** Mirror any changes between `/Users/z3k3z/Applications/HoloDronedMCP/` (live daemon) and `/Users/z3k3z/Developer/HoloDroned/mcp-server/` (git repo), and append every new decision/flag change to this ledger.
+
+## v9.4.0 (`versionCode = 94`) — Public Device Downloads OTA Persistence & +1 Companion (2027-01-01 19:24 PST)
+- **Who / Why**: Requested by Michael after noticing that uninstalling HoloDroned (required when Android blocks in-place APK upgrades due to ephemeral GitHub Actions debug signing keys) wiped the app-private `cacheDir/updates/` directory and deleted the downloaded update APK.
+- **Changes**:
+  - `AppUpdater.kt`: Rewrote `downloadAndInstall()` to write downloaded APKs directly to the device's public `Downloads` directory via `MediaStore.Downloads.EXTERNAL_CONTENT_URI` (`Environment.DIRECTORY_DOWNLOADS`, `IS_PENDING = 1 -> 0`, SHA-256 verification before publishing, automatic cleanup on failure/mismatch). Launches Android's Package Installer directly from the `MediaStore` content URI so the APK remains in **My Files → Downloads** even after uninstalling HoloDroned.
+  - `MainActivity.kt`: Passed `suggestedFilename = updateInfo.filename` to `AppUpdater.downloadAndInstall()` and bumped default version metadata to `9.4.0` (`94`).
+  - `app/build.gradle.kts`: Bumped `versionCode = 94`, `versionName = "9.4.0"`.
+  - `StageActor.kt`: Added 1 new diverse companion (**Zeph — Wind Sprite**, Cast = 20) per standing release rule.
+- **Follow-up Note**: Ephemeral `~/.android/debug.keystore` generation on each GitHub Actions runner is the root cause of Android's in-place upgrade signature conflict (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Adding a persistent `DEBUG_KEYSTORE_B64` GitHub Actions secret will also enable seamless in-place OTA updates without uninstalling.

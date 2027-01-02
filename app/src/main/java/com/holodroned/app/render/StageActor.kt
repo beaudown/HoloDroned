@@ -53,7 +53,8 @@ enum class CastMember(
     AURA("Aura (Kinetic Art)", DanceStyle.FLOAT, 1.05f, floatArrayOf(0.92f, 0.86f, 0.74f), floatArrayOf(0.22f, 0.86f, 1.0f), isNew = true),
     PRISM("Prism (Origami Art)", DanceStyle.SPIN, 0.96f, floatArrayOf(0.18f, 0.22f, 0.34f), floatArrayOf(1.0f, 0.42f, 0.68f), isNew = true),
     ATLAS("Atlas (Astro Mech)", DanceStyle.ROBOT, 0.88f, floatArrayOf(0.90f, 0.93f, 0.98f), floatArrayOf(0.16f, 0.52f, 1.0f), isNew = true),
-    MOCHI("Mochi (Cloud Fox)", DanceStyle.SWAY, 1.32f, floatArrayOf(0.98f, 0.82f, 0.76f), floatArrayOf(1.0f, 0.46f, 0.58f), isNew = true)
+    MOCHI("Mochi (Cloud Fox)", DanceStyle.SWAY, 1.32f, floatArrayOf(0.98f, 0.82f, 0.76f), floatArrayOf(1.0f, 0.46f, 0.58f), isNew = true),
+    ZEPH("Zeph (Wind Sprite)", DanceStyle.FLOAT, 1.24f, floatArrayOf(0.56f, 0.94f, 0.88f), floatArrayOf(0.20f, 0.98f, 0.78f), isNew = true)
 }
 
 interface StageActor {
@@ -845,6 +846,13 @@ class ProceduralPuppetActor(
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.105f * hScale, headTopY + 0.042f * hScale, 0.028f * hScale, 0.042f * hScale, 0.062f * hScale, 0.025f * hScale, castShadows = false)
                 attachMesh(bodyEntity, bodyMat, MeshKind.SPHERE, 0f, torsoMidY - 0.10f, torsoBackZ - 0.08f, 0.16f * hScale, 0.14f * hScale, 0.16f * hScale)
                 attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, torsoMidY - 0.04f, torsoBackZ - 0.16f, 0.11f * hScale, 0.10f * hScale, 0.11f * hScale, castShadows = false)
+            }
+            CastMember.ZEPH -> {
+                // Mint Wind Sprite: Swept breezy ribbon fins + tilted aero-halo + floating wind-scroll scarf
+                attachMesh(headEntity, glowMat, MeshKind.TORUS, 0f, headTopY + 0.055f * hScale, 0f, 0.28f * hScale, 0.28f * hScale, 0.28f * hScale, rxDeg = 22f, rzDeg = -14f, castShadows = false)
+                attachMesh(headEntity, bodyMat, MeshKind.BLADE, -0.135f * hScale, headTopY + 0.025f * hScale, -0.02f, 0.055f * hScale, 0.165f * hScale, 0.032f * hScale, rzDeg = 46f)
+                attachMesh(headEntity, bodyMat, MeshKind.BLADE, 0.135f * hScale, headTopY + 0.025f * hScale, -0.02f, 0.055f * hScale, 0.165f * hScale, 0.032f * hScale, rzDeg = -46f)
+                attachMesh(bodyEntity, glowMat, MeshKind.TORUS, 0f, torsoMidY + 0.06f, 0f, 0.26f * hScale, 0.26f * hScale, 0.26f * hScale, rxDeg = -18f, castShadows = false)
             }
             CastMember.AURA, CastMember.PRISM -> Unit
         }

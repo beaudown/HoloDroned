@@ -11,8 +11,8 @@ android {
         applicationId = "com.holodroned.app"
         minSdk = 31
         targetSdk = 36
-        versionCode = 93
-        versionName = "9.3.0"
+        versionCode = 94
+        versionName = "9.4.0"
     }
 
     buildTypes {
