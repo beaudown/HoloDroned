@@ -44,13 +44,16 @@ jobs:
           done
 
       - name: Restore persistent debug keystore (enables in-place OTA updates)
-        if: ${{ secrets.DEBUG_KEYSTORE_B64 != '' }}
         env:
           DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
-          mkdir -p "$HOME/.android"
-          printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
-          ls -lh "$HOME/.android/debug.keystore"
+          if [ -n "$DEBUG_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+            ls -lh "$HOME/.android/debug.keystore"
+          else
+            echo "DEBUG_KEYSTORE_B64 not set; using ephemeral debug keystore."
+          fi
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --stacktrace
