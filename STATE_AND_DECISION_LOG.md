@@ -98,3 +98,5 @@
   - `app/build.gradle.kts`: Bumped `versionCode = 94`, `versionName = "9.4.0"`.
   - `StageActor.kt`: Added 1 new diverse companion (**Zeph — Wind Sprite**, Cast = 20) per standing release rule.
 - **Follow-up Note**: Ephemeral `~/.android/debug.keystore` generation on each GitHub Actions runner is the root cause of Android's in-place upgrade signature conflict (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). Adding a persistent `DEBUG_KEYSTORE_B64` GitHub Actions secret will also enable seamless in-place OTA updates without uninstalling.
+
+- **Persistent CI Signing Keystore Added (`2027-01-01 19:29 PST`)**: Generated persistent PKCS12 Android debug keystore (`androiddebugkey`, valid 30 years until 2056-12-25, SHA-256 `47:07:62:BA:46:B0:85:49:20:2A:88:94:E8:75:24:26:24:2B:BD:37:61:39:59:F0:43:D9:7B:53:59:24:A3:E8`), backed up outside git at `/Users/z3k3z/Applications/HoloDronedMCP/holodroned-debug.keystore`, and wired `.github/workflows/build-apk.yml` to restore `$HOME/.android/debug.keystore` from GitHub Actions secret `DEBUG_KEYSTORE_B64` so all future CI builds share the same signing certificate for seamless in-place OTA updates.

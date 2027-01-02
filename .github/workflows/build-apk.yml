@@ -43,6 +43,15 @@ jobs:
             "$MATC" -p mobile -a all -o "app/src/main/assets/materials/${name}.filamat" "$mat"
           done
 
+      - name: Restore persistent debug keystore (enables in-place OTA updates)
+        if: ${{ secrets.DEBUG_KEYSTORE_B64 != '' }}
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          mkdir -p "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > "$HOME/.android/debug.keystore"
+          ls -lh "$HOME/.android/debug.keystore"
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --stacktrace
 
