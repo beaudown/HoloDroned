@@ -19,8 +19,10 @@ import com.holodroned.app.render.StageTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -68,7 +70,8 @@ class RemoteBridge(
     private val onRemoteTheme: (StageTheme) -> Unit = {},
     private val onRemoteAmbient: (AmbientSound) -> Unit = {},
     private val onRollDie: (Int) -> Unit = {},
-    private val onFocusMacro: () -> Unit = {}
+    private val onFocusMacro: () -> Unit = {},
+    private val onRemoteCalibrationProfile: (Float?, Float?, Float?, Float?) -> Unit = { _, _, _, _ -> }
 ) {
     companion object {
         val DEFAULT_CANDIDATES = listOf(
@@ -142,6 +145,9 @@ class RemoteBridge(
 
     private val _actionFeedback = MutableStateFlow<ActionFeedback?>(null)
     val actionFeedback: StateFlow<ActionFeedback?> = _actionFeedback.asStateFlow()
+
+    private val _calibrationStatus = MutableStateFlow("Auto-syncs on connect & fold")
+    val calibrationStatus: StateFlow<String> = _calibrationStatus.asStateFlow()
 
     fun connect(wsUrl: String) {
         connectAuto(wsUrl)
@@ -222,6 +228,11 @@ class RemoteBridge(
                 _activeWsUrl.value = wsUrl
                 _activeRouteLabel.value = route
                 sendState(webSocket)
+                mainHandler.postDelayed({
+                    if (socket === webSocket && _connected.value) {
+                        sendScreenReport(webSocket, autoTriggered = true)
+                    }
+                }, 700L)
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 mainHandler.post { handleCommand(webSocket, text) }
@@ -289,17 +300,52 @@ class RemoteBridge(
         }
     }
 
-    fun sendScreenReport(ws: WebSocket? = socket, reqId: String = ""): Boolean {
+    fun sendScreenReport(ws: WebSocket? = socket, reqId: String = "", autoTriggered: Boolean = false): Boolean {
         val report = renderer.buildScreenCalibrationReport().apply {
             put("type", "screen_report")
+            put("auto_triggered", autoTriggered)
             if (reqId.isNotBlank()) put("id", reqId)
         }
-        if (!_connected.value || ws == null || !ws.send(report.toString())) {
-            postActionFeedback("MacBook Offline", "Connect MCP to send calibration", ok = false)
-            return false
+        val dimsLabel = "${report.optInt("surface_w_px")}x${report.optInt("surface_h_px")} @ ${report.optDouble("hinge_angle_deg").toInt()}° (${report.optString("posture")})"
+        val payloadStr = report.toString()
+        if (_connected.value && ws != null && ws.send(payloadStr)) {
+            _calibrationStatus.value = "Sent via ${_activeRouteLabel.value} • $dimsLabel (awaiting Mac ACK…)"
+            if (!autoTriggered) {
+                postActionFeedback("Screen Report Sent", dimsLabel, ok = true)
+            }
+            return true
         }
-        postActionFeedback("Screen Report Sent", "${report.optInt("surface_w_px")}x${report.optInt("surface_h_px")} @ ${report.optDouble("hinge_angle_deg").toInt()}°", ok = true)
-        return true
+        // HTTP fallback: post directly to POST /screen-report across Tailscale/LAN candidates
+        _calibrationStatus.value = "WS offline — trying HTTP fallback…"
+        val targets = (listOf(_activeWsUrl.value) + candidateUrls + DEFAULT_CANDIDATES).distinct().filter { it.isNotBlank() }
+        val jsonMedia = "application/json; charset=utf-8".toMediaType()
+        probeExecutor.execute {
+            var deliveredUrl = ""
+            for (cand in targets) {
+                val ok = runCatching {
+                    val base = AppUpdater.wsToHttpBase(cand)
+                    val req = Request.Builder()
+                        .url("$base/screen-report")
+                        .post(payloadStr.toRequestBody(jsonMedia))
+                        .build()
+                    probeClient.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (ok) {
+                    deliveredUrl = classifyRoute(cand)
+                    break
+                }
+            }
+            mainHandler.post {
+                if (deliveredUrl.isNotEmpty()) {
+                    _calibrationStatus.value = "Saved on Mac via HTTP ($deliveredUrl) • $dimsLabel"
+                    if (!autoTriggered) postActionFeedback("Calibration Saved (HTTP)", dimsLabel, ok = true)
+                } else {
+                    _calibrationStatus.value = "Offline — Mac hub unreachable on Tailscale/LAN"
+                    if (!autoTriggered) postActionFeedback("MacBook Offline", "Could not reach hub on Tailscale or LAN", ok = false)
+                }
+            }
+        }
+        return false
     }
 
     private fun postActionFeedback(title: String, detail: String, ok: Boolean) {
@@ -331,7 +377,24 @@ class RemoteBridge(
         when (cmd) {
             "get_state" -> sendState(ws, reqId)
             "get_screen_report" -> {
-                sendScreenReport(ws, reqId)
+                sendScreenReport(ws, reqId, autoTriggered = true)
+                sendAck(ws, reqId, "ok")
+            }
+            "calibration_ack" -> {
+                val summary = json.optString("summary", "Saved on MacBook")
+                _calibrationStatus.value = "Saved on Mac • $summary"
+                postActionFeedback("Calibration Saved", summary, ok = true)
+            }
+            "set_calibration_profile" -> {
+                val wM = if (json.has("screen_width_m") && !json.isNull("screen_width_m")) json.optDouble("screen_width_m").toFloat() else null
+                val hM = if (json.has("screen_height_m") && !json.isNull("screen_height_m")) json.optDouble("screen_height_m").toFloat() else null
+                val eyeZ = if (json.has("neutral_eye_z_m") && !json.isNull("neutral_eye_z_m")) json.optDouble("neutral_eye_z_m").toFloat() else null
+                val off = if (json.has("calibration_offset") && !json.isNull("calibration_offset")) json.optDouble("calibration_offset").toFloat() else null
+                renderer.applyCalibrationProfile(wM, hM, eyeZ)
+                if (off != null) hingeController.setCalibrationOffset(off)
+                onRemoteCalibrationProfile(wM, hM, eyeZ, off)
+                _calibrationStatus.value = "Calibrated profile applied from Mac"
+                postActionFeedback("Calibration Applied", "Fold 8 dimensions updated", ok = true)
                 sendAck(ws, reqId, "ok")
             }
             "set_body_style" -> {

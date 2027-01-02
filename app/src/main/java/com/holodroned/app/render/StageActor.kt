@@ -51,7 +51,9 @@ enum class CastMember(
     PIKA("Pika (Spark)", DanceStyle.BOUNCE, 1.48f, floatArrayOf(1.0f, 0.84f, 0.12f), floatArrayOf(1.0f, 0.22f, 0.24f), isNew = true),
     BUDDY("Buddy (Androidy)", DanceStyle.BOUNCE, 1.32f, floatArrayOf(0.42f, 0.88f, 0.62f), floatArrayOf(1.0f, 0.94f, 0.56f), isNew = true),
     AURA("Aura (Kinetic Art)", DanceStyle.FLOAT, 1.05f, floatArrayOf(0.92f, 0.86f, 0.74f), floatArrayOf(0.22f, 0.86f, 1.0f), isNew = true),
-    PRISM("Prism (Origami Art)", DanceStyle.SPIN, 0.96f, floatArrayOf(0.18f, 0.22f, 0.34f), floatArrayOf(1.0f, 0.42f, 0.68f), isNew = true)
+    PRISM("Prism (Origami Art)", DanceStyle.SPIN, 0.96f, floatArrayOf(0.18f, 0.22f, 0.34f), floatArrayOf(1.0f, 0.42f, 0.68f), isNew = true),
+    ATLAS("Atlas (Astro Mech)", DanceStyle.ROBOT, 0.88f, floatArrayOf(0.90f, 0.93f, 0.98f), floatArrayOf(0.16f, 0.52f, 1.0f), isNew = true),
+    MOCHI("Mochi (Cloud Fox)", DanceStyle.SWAY, 1.32f, floatArrayOf(0.98f, 0.82f, 0.76f), floatArrayOf(1.0f, 0.46f, 0.58f), isNew = true)
 }
 
 interface StageActor {
@@ -826,6 +828,23 @@ class ProceduralPuppetActor(
                 attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.105f * hScale, headTopY + 0.098f * hScale, 0f, 0.052f * hScale, 0.052f * hScale, 0.052f * hScale, castShadows = false)
                 attachMesh(headEntity, trimMat, MeshKind.SPHERE, -0.175f * hScale, eyeY, 0f, 0.078f * hScale, 0.095f * hScale, 0.082f * hScale)
                 attachMesh(headEntity, trimMat, MeshKind.SPHERE, 0.175f * hScale, eyeY, 0f, 0.078f * hScale, 0.095f * hScale, 0.082f * hScale)
+            }
+            CastMember.ATLAS -> {
+                // Orbital Astro-Mech: Swept radar crest + twin cobalt shoulder thrusters + backpack comms fin
+                attachMesh(headEntity, glowMat, MeshKind.BLADE, 0f, headTopY + 0.055f * hScale, 0.01f, 0.036f * hScale, 0.145f * hScale, 0.095f * hScale, castShadows = false)
+                attachMesh(armPlusEntity, trimMat, MeshKind.ROUNDED_BOX, 0.036f * hScale, 0.045f * hScale, 0f, 0.095f * hScale, 0.085f * hScale, 0.095f * hScale)
+                attachMesh(armMinusEntity, trimMat, MeshKind.ROUNDED_BOX, -0.036f * hScale, 0.045f * hScale, 0f, 0.095f * hScale, 0.085f * hScale, 0.095f * hScale)
+                attachMesh(bodyEntity, trimMat, MeshKind.ROUNDED_BOX, 0f, torsoMidY + 0.02f, torsoBackZ - 0.025f, 0.18f * hScale, 0.22f * hScale, 0.09f * hScale)
+                attachMesh(bodyEntity, glowMat, MeshKind.TORUS, 0f, torsoMidY + 0.02f, torsoBackZ - 0.075f, 0.12f * hScale, 0.12f * hScale, 0.12f * hScale, rxDeg = 90f, castShadows = false)
+            }
+            CastMember.MOCHI -> {
+                // Pastel Cloud Fox: Plush rounded fox ears + fluffy collar puff + oversized cloud tail
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, -0.105f * hScale, headTopY + 0.045f * hScale, 0f, 0.072f * hScale, 0.155f * hScale, 0.068f * hScale, rzDeg = 20f)
+                attachMesh(headEntity, bodyMat, MeshKind.CAPSULE, 0.105f * hScale, headTopY + 0.045f * hScale, 0f, 0.072f * hScale, 0.155f * hScale, 0.068f * hScale, rzDeg = -20f)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, -0.105f * hScale, headTopY + 0.042f * hScale, 0.028f * hScale, 0.042f * hScale, 0.062f * hScale, 0.025f * hScale, castShadows = false)
+                attachMesh(headEntity, glowMat, MeshKind.SPHERE, 0.105f * hScale, headTopY + 0.042f * hScale, 0.028f * hScale, 0.042f * hScale, 0.062f * hScale, 0.025f * hScale, castShadows = false)
+                attachMesh(bodyEntity, bodyMat, MeshKind.SPHERE, 0f, torsoMidY - 0.10f, torsoBackZ - 0.08f, 0.16f * hScale, 0.14f * hScale, 0.16f * hScale)
+                attachMesh(bodyEntity, glowMat, MeshKind.SPHERE, 0f, torsoMidY - 0.04f, torsoBackZ - 0.16f, 0.11f * hScale, 0.10f * hScale, 0.11f * hScale, castShadows = false)
             }
             CastMember.AURA, CastMember.PRISM -> Unit
         }

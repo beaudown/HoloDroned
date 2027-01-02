@@ -9,7 +9,7 @@
 
 ---
 
-## 1. Current Android App State & Default Flags (`v9.2.0`, `versionCode = 92`)
+## 1. Current Android App State & Default Flags (`v9.3.0`, `versionCode = 93`)
 
 | State / DataStore Key | Default Value | Allowed Values | Why It Is Set This Way |
 |---|---|---|---|
@@ -20,13 +20,14 @@
 | `KEY_THEME` (`stageTheme`) | **`PURE_BLACK`** | `PURE_BLACK`, `CYBER_DOCK`, `ZEN_GARDEN`, `COZY_LAMP`, `STARFIELD` | OLED Pure Black maximizes floating 3D hologram contrast on the Galaxy Z Fold 8. |
 | `KEY_PRESENTATION` (`presentation`) | **`FLAT_NORMAL`** when unfolded; **`FOLDED_STAGE`** when folded | `FLAT_NORMAL`, `FOLDED_STAGE` | Unfolded flat launches into clean 2D/perspective companion dock + drawer; folded keeps bottom half (`y > 50%`) and hinge crease 100% free of 2D overlays. |
 | `KEY_BATTERY_SAVER` (`batterySaver`) | **`false`** | `true`, `false` | Full frame rate by default; optional adaptive 24–30 FPS pacing for long desk sessions. |
-| `KEY_CAST` (`activeActor`) | **`PIM`** | 17 procedural cast + custom `.glb`/`.gltf` | Standing rule: add **1–3 diverse new characters** per iteration (personal device use). v9.2.0 adds `BUDDY` (Androidy), `AURA` (Kinetic Art), and `PRISM` (Origami Art). |
+| `KEY_CAST` (`activeActor`) | **`PIM`** | 19 procedural cast + custom `.glb`/`.gltf` | Standing rule: add **1–3 diverse new characters** per iteration (personal device use). v9.3.0 adds `ATLAS` (Astro Mech) and `MOCHI` (Cloud Fox). |
 | `KEY_BRIDGE_URL` (`bridgeUrl`) | `ws://100.80.216.88:8765` | Any LAN or Tailscale `ws://host:8765` | Tailscale IP works reliably across Wi-Fi/cellular between Fold 8 and MacBook Pro / Hermes. |
-| `screenWidthMeters` / `screenHeightMeters` | Dynamic from Android `DisplayMetrics` (`xdpi`/`ydpi`) | Live physical meters | Updated on `HoloRenderer.onResized()`; awaiting Michael's live `System → Report to Mac` capture to lock exact Z Fold 8 bezel/hinge constants if needed. |
+| `KEY_CAL_WIDTH_M` / `KEY_CAL_HEIGHT_M` / `KEY_CAL_EYE_Z_M` | `null` (dynamic `DisplayMetrics` fallback) | Calibrated physical meters | Persists closed-loop overrides pushed from `calibration_profile.json` via `set_calibration_profile` and applies them directly to `HoloRenderer` off-axis frustums. |
+| `HOLO_SWEET_SPOT_DEG` / `HOLO_SWEET_SPOT_MARGIN_DEG` | **`115°` ± `5.4°`** (`109.6°–120.4°`) | Exact 3% margin of 180° fold travel | Drives the smooth low-gray converging crease animation + lock-in ripple/haptic cue (`HingeSweetSpotGuideOverlay`) so Michael immediately feels when the Fold 8 hits the optimal 3D holographic angle, then auto-fades to pure OLED black. |
 
 ---
 
-## 2. MacBook / Hermes Daemon Config & Safety Flags (`holodroned_mcp.py` v9.2)
+## 2. MacBook / Hermes Daemon Config & Safety Flags (`holodroned_mcp.py` v9.3)
 
 | Env / Flag / File | Default | Purpose & Reasoning |
 |---|---|---|
@@ -42,7 +43,8 @@
 - `ws://host:8765` — Bidirectional Fold 8 state, voice, telemetry, and command bridge
 - `GET /health` — Live daemon health, Tailscale/LAN IPs, Fold connection status, pending action, OTA info, and Mac telemetry
 - `GET /audit-log` — Last 100 structured JSONL audit records (also available via MCP tool `get_audit_log`)
-- `GET /screen-report` — Last saved Fold 8 screen calibration report
+- `GET /screen-report` & `POST /screen-report` — Read latest + posture-keyed Fold 8 screen calibration reports, or ingest HTTP fallback reports when WebSocket is offline
+- `GET /calibration-profile` — Read saved `calibration_profile.json` (also manageable via MCP `get_calibration_profile` / `apply_calibration_profile`)
 - `GET /soul` — Current `SOUL.md` content
 - `GET /updates/latest` & `GET /updates/download` — In-app OTA update check & APK stream
 - `POST /notify` — Proactive webhook notification to Fold 8
@@ -70,6 +72,15 @@
   - Michael wanted richer, more varied skins (realistic/natural, kid-friendly androidy, and playable abstract art shapes) without losing the sleek holographic look.
   - Needing 2–3 screen taps to resume listening right after the companion spoke broke conversational flow.
   - Giving the companion real tools is great, but Michael requires explicit permission before any external, destructive, permanent, or unrecorded action, plus a complete timestamped audit & reasoning trail for seamless multi-agent handoff.
+
+### `[2027-01-01 19:08 PST]` — **v9.3.0** (`versionCode = 93`) — *Actor: Michael + Gemini*
+- **What changed:**
+  1. **Closed-Loop Screen Calibration Pipeline (`HingeController.kt`, `HoloRenderer.kt`, `RemoteBridge.kt`, `HoloHud.kt`, `MainActivity.kt`, `holodroned_mcp.py`):** Captures Jetpack `FoldingFeature` hinge bounds + `isSeparating` + window metrics; auto-sends `screen_report` on WebSocket connect and fold/unfold posture transitions; adds HTTP `POST /screen-report` fallback across Tailscale/LAN; returns live `calibration_ack` to the Fold 8; un-hides `actionFeedback` toast when the drawer is open and renders inline `calibrationStatus` under **System → Report to Mac**; persists posture-keyed `screen_reports_by_posture.json` + `calibration_profile.json` on the MacBook hub with `GET /calibration-profile` and MCP `get_calibration_profile` / `apply_calibration_profile` tools; applies `set_calibration_profile` (`screen_width_m`, `screen_height_m`, `calibration_offset`, `neutral_eye_z_m`) directly to `HoloRenderer` + `HingeController` with DataStore persistence.
+  2. **Smooth Low-Gray Hinge Sweet-Spot Animation (`HingeController.kt`, `HoloHud.kt`):** Added `HOLO_SWEET_SPOT_DEG = 115f` and `HOLO_SWEET_SPOT_MARGIN_DEG = 5.4f` (exact 3% margin of 180° fold travel: `109.6°–120.4°`). Built `HingeSweetSpotGuideOverlay` with a smooth OLED-friendly low-gray ambient wash, converging top/bottom light ribbons that glide to the hinge crease as you fold, an attention-grabbing silver-gray outward lock-in ripple + perimeter glow + haptic tick on entering the 3% sweet spot, and automatic fade-out to pure OLED black once settled.
+  3. **+2 New Characters (Cast = 19):** Added **`Atlas (Astro Mech)`** and **`Mochi (Cloud Fox)`** in `StageActor.kt` and `holodroned_mcp.py`.
+- **Why:**
+  - Earlier calibration taps silently failed when WebSocket was offline and never fed back into the off-axis projection frustum.
+  - Michael wanted an unmistakable, smooth low-gray visual cue while folding from unfolded into the exact 3% holographic sweet spot so he can lock the Fold 8 into optimal 3D viewing angle effortlessly.
 
 ---
 

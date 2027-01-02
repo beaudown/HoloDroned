@@ -73,6 +73,8 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 NOTES_FILE = Path(os.environ.get("HOLODRONED_NOTES_FILE", str(Path.home() / "Documents" / "HoloDroned_Notes.md")))
 SCREEN_REPORT_FILE = _SCRIPT_DIR / "last_screen_report.json"
+SCREEN_REPORTS_BY_POSTURE_FILE = _SCRIPT_DIR / "screen_reports_by_posture.json"
+CALIBRATION_PROFILE_FILE = _SCRIPT_DIR / "calibration_profile.json"
 SOUL_FILE = Path(os.environ.get("HOLODRONED_SOUL_FILE", str(_SCRIPT_DIR / "SOUL.md")))
 UPDATES_DIR = Path(os.environ.get("HOLODRONED_UPDATES_DIR", str(_SCRIPT_DIR / "updates")))
 AUDIT_LOG_FILE = Path(os.environ.get("HOLODRONED_AUDIT_LOG", str(_SCRIPT_DIR / "audit_log.jsonl")))
@@ -150,6 +152,95 @@ def _read_audit_log(limit: int = 100) -> list[dict[str, Any]]:
         return out
     except Exception:
         return []
+
+
+def _load_calibration_profile() -> dict[str, Any]:
+    if CALIBRATION_PROFILE_FILE.exists():
+        try:
+            data = json.loads(CALIBRATION_PROFILE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {
+        "auto_apply": False,
+        "screen_width_m": None,
+        "screen_height_m": None,
+        "calibration_offset": None,
+        "neutral_eye_z_m": None,
+        "observed_postures": {},
+    }
+
+
+def _record_screen_report(report: dict[str, Any], source: str = "websocket") -> dict[str, Any]:
+    global _last_screen_report
+    now_iso = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+    enriched = dict(report)
+    enriched["received_at"] = now_iso
+    enriched["transport"] = source
+    _last_screen_report = enriched
+    posture = str(enriched.get("posture") or ("stage" if float(enriched.get("fold_angle", 180.0)) < 160.0 else "flat_normal")).lower()
+    try:
+        SCREEN_REPORT_FILE.write_text(json.dumps(enriched, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    by_posture: dict[str, Any] = {}
+    if SCREEN_REPORTS_BY_POSTURE_FILE.exists():
+        try:
+            loaded = json.loads(SCREEN_REPORTS_BY_POSTURE_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                by_posture = loaded
+        except Exception:
+            pass
+    by_posture[posture] = enriched
+    try:
+        SCREEN_REPORTS_BY_POSTURE_FILE.write_text(json.dumps(by_posture, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    prof = _load_calibration_profile()
+    obs = prof.get("observed_postures") if isinstance(prof.get("observed_postures"), dict) else {}
+    obs[posture] = {
+        "width_px": enriched.get("width_px"),
+        "height_px": enriched.get("height_px"),
+        "xdpi": enriched.get("xdpi"),
+        "ydpi": enriched.get("ydpi"),
+        "screen_width_m": enriched.get("screen_width_m"),
+        "screen_height_m": enriched.get("screen_height_m"),
+        "fold_angle": enriched.get("fold_angle"),
+        "split_ratio": enriched.get("split_ratio"),
+        "hinge_bounds_px": enriched.get("hinge_bounds_px"),
+        "hinge_separating": enriched.get("hinge_separating"),
+        "received_at": now_iso,
+        "transport": source,
+    }
+    prof["observed_postures"] = obs
+    prof["last_posture"] = posture
+    prof["updated_at"] = now_iso
+    try:
+        CALIBRATION_PROFILE_FILE.write_text(json.dumps(prof, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+    w_px = enriched.get("width_px", "?")
+    h_px = enriched.get("height_px", "?")
+    ang = enriched.get("fold_angle", "?")
+    summary = f"{posture} {w_px}x{h_px} @ {ang} deg ({source})"
+    _audit_log(
+        "fold8",
+        "screen_report_received",
+        {
+            "posture": posture,
+            "transport": source,
+            "width_px": enriched.get("width_px"),
+            "height_px": enriched.get("height_px"),
+            "screen_width_m": enriched.get("screen_width_m"),
+            "screen_height_m": enriched.get("screen_height_m"),
+            "fold_angle": enriched.get("fold_angle"),
+            "hinge_bounds_px": enriched.get("hinge_bounds_px"),
+        },
+        approved=True,
+        reason=f"Calibration data saved ({summary})",
+    )
+    return {"ok": True, "posture": posture, "summary": summary, "file": str(SCREEN_REPORT_FILE), "profile_file": str(CALIBRATION_PROFILE_FILE)}
 
 
 def _describe_mac_action(name: str, arg: str = "") -> str:
@@ -365,6 +456,18 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             })
             return
 
+        if method == "POST" and path == "/screen-report":
+            content_len = int(headers.get("content-length", "0") or "0")
+            body_bytes = await reader.readexactly(min(content_len, 65536)) if content_len > 0 else b"{}"
+            try:
+                data = json.loads(body_bytes.decode("utf-8", errors="replace"))
+            except Exception:
+                await _send_http_json(writer, "400 Bad Request", {"ok": False, "error": "Invalid JSON"})
+                return
+            res = await asyncio.to_thread(_record_screen_report, data if isinstance(data, dict) else {}, "http")
+            await _send_http_json(writer, "200 OK", res)
+            return
+
         if method == "GET" and path == "/screen-report":
             report = _last_screen_report
             if not report and SCREEN_REPORT_FILE.exists():
@@ -372,10 +475,26 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
                     report = json.loads(SCREEN_REPORT_FILE.read_text(encoding="utf-8"))
                 except Exception:
                     report = {}
+            by_posture = {}
+            if SCREEN_REPORTS_BY_POSTURE_FILE.exists():
+                try:
+                    by_posture = json.loads(SCREEN_REPORTS_BY_POSTURE_FILE.read_text(encoding="utf-8"))
+                except Exception:
+                    by_posture = {}
             await _send_http_json(writer, "200 OK", {
-                "ok": bool(report),
+                "ok": bool(report) or bool(by_posture),
                 "report": report,
+                "by_posture": by_posture,
                 "file": str(SCREEN_REPORT_FILE),
+            })
+            return
+
+        if method == "GET" and path == "/calibration-profile":
+            prof = await asyncio.to_thread(_load_calibration_profile)
+            await _send_http_json(writer, "200 OK", {
+                "ok": True,
+                "file": str(CALIBRATION_PROFILE_FILE),
+                "profile": prof,
             })
             return
 
@@ -383,9 +502,11 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             telem = await asyncio.to_thread(_get_mac_telemetry)
             ips = await asyncio.to_thread(_detect_host_ips)
             apk_info = await asyncio.to_thread(_find_latest_apk)
+            prof = await asyncio.to_thread(_load_calibration_profile)
+            obs_postures = list(prof.get("observed_postures", {}).keys()) if isinstance(prof.get("observed_postures"), dict) else []
             await _send_http_json(writer, "200 OK", {
                 "ok": True,
-                "version": "v9.2-portable-ota-soul-audit",
+                "version": "v9.3-portable-ota-soul-audit-cal",
                 "platform": _OS_NAME,
                 "hostname": socket.gethostname(),
                 "tailscale_ip": ips.get("tailscale_ip", ""),
@@ -393,6 +514,8 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
                 "port": WS_PORT,
                 "fold_connected": _active_ws is not None and not _active_ws.closed,
                 "has_screen_report": bool(_last_screen_report) or SCREEN_REPORT_FILE.exists(),
+                "calibration_postures": obs_postures,
+                "calibration_profile_loaded": CALIBRATION_PROFILE_FILE.exists(),
                 "soul_loaded": SOUL_FILE.exists(),
                 "audit_log_file": str(AUDIT_LOG_FILE),
                 "state_log_file": str(STATE_LOG_FILE),
@@ -405,8 +528,8 @@ async def _accept_websocket(reader: asyncio.StreamReader, writer: asyncio.Stream
             return
 
         await _send_http_json(writer, "200 OK", {
-            "service": "HoloDroned v9.2 WS, OTA Update, Soul & Audit Hub",
-            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /audit-log", "GET /screen-report", "POST /notify"],
+            "service": "HoloDroned v9.3 WS, OTA Update, Soul, Audit & Calibration Hub",
+            "endpoints": ["ws://host:8765", "GET /health", "GET /updates/latest", "GET /updates/download", "GET /soul", "GET /audit-log", "GET /screen-report", "POST /screen-report", "GET /calibration-profile", "POST /notify"],
         })
         return
 
@@ -1037,7 +1160,7 @@ def _fast_path_voice_router(text: str) -> Optional[dict[str, Any]]:
     if re.search(r"\b(macbook status|mac status|battery|how is my mac|how's my mac)\b", low):
         return {"mac_action": ("mac_status", "")}
 
-    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex", "orion", "pika", "buddy", "aura", "prism"):
+    for cast in ("pim", "juni", "mossy", "odette", "cosmo", "tuck", "kumo", "lumen", "kairo", "nyx", "sola", "vex", "orion", "pika", "buddy", "aura", "prism", "atlas", "mochi"):
         if re.search(rf"\b(switch to|summon|be|change to)\s+{cast}\b", low):
             return {
                 "holo_action": {"cmd": "set_cast", "name": cast},
@@ -1340,6 +1463,18 @@ async def _ws_handler(websocket: _StdlibWebSocket) -> None:
     global _active_ws, _last_state, _last_screen_report, _last_logged_state_sig
     _active_ws = websocket
     _audit_log("fold8", "ws_connected", {"host": socket.gethostname()}, approved=True, reason="Galaxy Z Fold 8 WebSocket connected")
+    try:
+        prof = await asyncio.to_thread(_load_calibration_profile)
+        if prof.get("auto_apply") and any(prof.get(k) is not None for k in ("screen_width_m", "screen_height_m", "calibration_offset", "neutral_eye_z_m")):
+            await websocket.send(json.dumps({
+                "cmd": "set_calibration_profile",
+                "screen_width_m": prof.get("screen_width_m"),
+                "screen_height_m": prof.get("screen_height_m"),
+                "calibration_offset": prof.get("calibration_offset"),
+                "neutral_eye_z_m": prof.get("neutral_eye_z_m"),
+            }))
+    except Exception:
+        pass
     telem_task = asyncio.create_task(_telemetry_pusher(websocket))
     try:
         while True:
@@ -1373,18 +1508,13 @@ async def _ws_handler(websocket: _StdlibWebSocket) -> None:
                         "dance": msg.get("dance"),
                     }, approved=True, reason="Fold 8 active stage state updated")
             elif mtype == "screen_report":
-                _last_screen_report = msg
-                try:
-                    SCREEN_REPORT_FILE.write_text(json.dumps(msg, indent=2), encoding="utf-8")
-                    _audit_log("fold8", "screen_report_received", {
-                        "width_px": msg.get("width_px"),
-                        "height_px": msg.get("height_px"),
-                        "screen_width_m": msg.get("screen_width_m"),
-                        "screen_height_m": msg.get("screen_height_m"),
-                        "fold_angle": msg.get("fold_angle"),
-                    }, approved=True, reason="Calibration data received from Fold 8")
-                except Exception:
-                    pass
+                res = await asyncio.to_thread(_record_screen_report, msg, "websocket")
+                await websocket.send(json.dumps({
+                    "cmd": "calibration_ack",
+                    "ok": True,
+                    "summary": res.get("summary", "Saved"),
+                    "posture": res.get("posture", ""),
+                }))
             elif mtype == "mac_action":
                 res = await asyncio.to_thread(_execute_mac_action, msg.get("name", ""), msg.get("arg", ""))
                 _audit_log("user", "ui_mac_action", {"name": msg.get("name", ""), "arg": msg.get("arg", ""), "ok": res["ok"]}, approved=True, reason="Direct button tap in Fold 8 HUD")
@@ -1539,6 +1669,7 @@ def get_screen_calibration() -> dict[str, Any]:
     """Request a live Z Fold 8 screen/3D calibration report (or return the last saved report)."""
     live = _call_bridge({"cmd": "get_screen_report"})
     if "error" not in live:
+        _record_screen_report(live, "mcp_poll")
         return live
     if _last_screen_report:
         return _last_screen_report
@@ -1548,6 +1679,47 @@ def get_screen_calibration() -> dict[str, Any]:
         except Exception:
             pass
     return live
+
+
+@mcp.tool()
+def get_calibration_profile() -> dict[str, Any]:
+    """Return saved calibration_profile.json and per-posture Fold 8 screen reports."""
+    prof = _load_calibration_profile()
+    by_posture = {}
+    if SCREEN_REPORTS_BY_POSTURE_FILE.exists():
+        try:
+            by_posture = json.loads(SCREEN_REPORTS_BY_POSTURE_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            by_posture = {}
+    return {"ok": True, "file": str(CALIBRATION_PROFILE_FILE), "profile": prof, "by_posture": by_posture}
+
+
+@mcp.tool()
+def apply_calibration_profile(
+    screen_width_m: Optional[float] = None,
+    screen_height_m: Optional[float] = None,
+    calibration_offset: Optional[float] = None,
+    neutral_eye_z_m: Optional[float] = None,
+    auto_apply: bool = True,
+) -> dict[str, Any]:
+    """Save physical screen/hinge calibration overrides to calibration_profile.json and push them live to the Fold 8."""
+    prof = _load_calibration_profile()
+    prof["screen_width_m"] = screen_width_m
+    prof["screen_height_m"] = screen_height_m
+    prof["calibration_offset"] = calibration_offset
+    prof["neutral_eye_z_m"] = neutral_eye_z_m
+    prof["auto_apply"] = bool(auto_apply)
+    prof["updated_at"] = datetime.datetime.now(datetime.timezone.utc).astimezone().isoformat(timespec="seconds")
+    CALIBRATION_PROFILE_FILE.write_text(json.dumps(prof, indent=2), encoding="utf-8")
+    _audit_log("mcp", "calibration_profile_applied", prof, approved=True, reason="Updated active Fold 8 calibration profile")
+    live = _call_bridge({
+        "cmd": "set_calibration_profile",
+        "screen_width_m": screen_width_m,
+        "screen_height_m": screen_height_m,
+        "calibration_offset": calibration_offset,
+        "neutral_eye_z_m": neutral_eye_z_m,
+    })
+    return {"ok": True, "profile": prof, "device_response": live}
 
 
 @mcp.tool()
@@ -1614,7 +1786,7 @@ def roll_die(sides: int = 6) -> dict[str, Any]:
 
 @mcp.tool()
 def set_cast(name: str = "pim") -> dict[str, Any]:
-    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, vex, orion, pika, buddy, aura, or prism."""
+    """Switch procedural character: pim, juni, mossy, odette, cosmo, tuck, kumo, lumen, kairo, nyx, sola, vex, orion, pika, buddy, aura, prism, atlas, or mochi."""
     return _call_bridge({"cmd": "set_cast", "name": name})
 
 

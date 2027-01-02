@@ -31,6 +31,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.lifecycleScope
@@ -83,6 +84,9 @@ private val KEY_AMBIENT = stringPreferencesKey("ambient")
 private val KEY_WS_URL = stringPreferencesKey("ws_url")
 private val KEY_HANDS_FREE = booleanPreferencesKey("hands_free")
 private val KEY_FLEX_DASH = booleanPreferencesKey("flex_dashboard")
+private val KEY_CAL_WIDTH_M = floatPreferencesKey("cal_screen_width_m")
+private val KEY_CAL_HEIGHT_M = floatPreferencesKey("cal_screen_height_m")
+private val KEY_CAL_EYE_Z_M = floatPreferencesKey("cal_neutral_eye_z_m")
 private const val DEFAULT_WS_URL = "ws://100.80.216.88:8765"
 private const val DEFAULT_FOCUS_SEC = 25 * 60
 
@@ -130,8 +134,8 @@ class MainActivity : ComponentActivity() {
     private var partialTranscript by mutableStateOf("")
     private var trackingPreset by mutableStateOf(TrackingPreset.BALANCED)
     private var trackingSource by mutableStateOf(TrackingSource.CAMERA)
-    private var installedVersionName by mutableStateOf("9.2.0")
-    private var installedVersionCode by mutableIntStateOf(92)
+    private var installedVersionName by mutableStateOf("9.3.0")
+    private var installedVersionCode by mutableIntStateOf(93)
     private var updateInfo by mutableStateOf(UpdateInfo())
     private var updateBusy by mutableStateOf(false)
     private var updateProgress by mutableFloatStateOf(0f)
@@ -333,6 +337,17 @@ class MainActivity : ComponentActivity() {
                 focusRunning = true
                 renderer.focusTimerRunning = true
                 renderer.brain.trigger(Act.NAP, System.nanoTime() / 1e9)
+            },
+            onRemoteCalibrationProfile = { wM, hM, eyeZ, _ ->
+                lifecycleScope.launch {
+                    runCatching {
+                        holoPrefs.edit { prefs ->
+                            if (wM != null) prefs[KEY_CAL_WIDTH_M] = wM else prefs.remove(KEY_CAL_WIDTH_M)
+                            if (hM != null) prefs[KEY_CAL_HEIGHT_M] = hM else prefs.remove(KEY_CAL_HEIGHT_M)
+                            if (eyeZ != null) prefs[KEY_CAL_EYE_Z_M] = eyeZ else prefs.remove(KEY_CAL_EYE_Z_M)
+                        }
+                    }
+                }
             }
         )
 
@@ -351,6 +366,12 @@ class MainActivity : ComponentActivity() {
             val restoredUrl = prefs?.get(KEY_WS_URL)?.takeIf { it.isNotBlank() } ?: DEFAULT_WS_URL
             val restoredHandsFree = prefs?.get(KEY_HANDS_FREE) ?: true
             val restoredFlex = prefs?.get(KEY_FLEX_DASH) ?: true
+            val restoredCalW = prefs?.get(KEY_CAL_WIDTH_M)
+            val restoredCalH = prefs?.get(KEY_CAL_HEIGHT_M)
+            val restoredCalEyeZ = prefs?.get(KEY_CAL_EYE_Z_M)
+            if (restoredCalW != null || restoredCalH != null || restoredCalEyeZ != null) {
+                renderer.applyCalibrationProfile(restoredCalW, restoredCalH, restoredCalEyeZ)
+            }
 
             if (restoredBody != null) {
                 bodyStyle = restoredBody
@@ -462,6 +483,12 @@ class MainActivity : ComponentActivity() {
             val lastReply by remoteBridge.lastReply.collectAsState()
             val macTelemetry by remoteBridge.macTelemetry.collectAsState()
             val actionFeedback by remoteBridge.actionFeedback.collectAsState()
+            val calibrationStatus by remoteBridge.calibrationStatus.collectAsState()
+
+            LaunchedEffect(hinge.presentation) {
+                delay(550L)
+                remoteBridge.sendScreenReport(autoTriggered = true)
+            }
 
             LaunchedEffect(focusRunning) {
                 while (focusRunning && focusSecondsLeft > 0) {
@@ -520,6 +547,7 @@ class MainActivity : ComponentActivity() {
                         lastReply = lastReply,
                         macTelemetry = macTelemetry,
                         actionFeedback = actionFeedback,
+                        calibrationStatus = calibrationStatus,
                         installedVersionLabel = "v$installedVersionName ($installedVersionCode)",
                         updateInfo = updateInfo,
                         updateBusy = updateBusy,

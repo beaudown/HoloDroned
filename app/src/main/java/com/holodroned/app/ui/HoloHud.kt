@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,12 +93,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import com.holodroned.app.audio.AiBackend
 import com.holodroned.app.audio.AmbientSound
 import com.holodroned.app.audio.VoiceSource
@@ -191,6 +200,7 @@ fun HoloHud(
     lastReply: String,
     macTelemetry: MacTelemetry,
     actionFeedback: ActionFeedback?,
+    calibrationStatus: String,
     installedVersionLabel: String,
     updateInfo: UpdateInfo,
     updateBusy: Boolean,
@@ -270,6 +280,11 @@ fun HoloHud(
     val rootMod = if (fullScreenEnabled) Modifier.fillMaxSize() else Modifier.fillMaxSize().statusBarsPadding()
 
     Box(modifier = rootMod) {
+        HingeSweetSpotGuideOverlay(
+            hinge = hinge,
+            showDrawer = showDrawer
+        )
+
         if (showSeamGuide) {
             Box(
                 modifier = Modifier
@@ -519,7 +534,7 @@ fun HoloHud(
                 )
             }
 
-            AnimatedVisibility(visible = actionFeedback != null && !showDrawer, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(visible = actionFeedback != null, enter = fadeIn(), exit = fadeOut()) {
                 actionFeedback?.let { fb ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1025,6 +1040,13 @@ fun HoloHud(
                                         Text("Report to Mac", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                     }
                                 }
+                                Text(
+                                    text = calibrationStatus,
+                                    color = if (calibrationStatus.startsWith("Saved") || calibrationStatus.startsWith("Calibrated")) ListenEmerald else if (calibrationStatus.startsWith("Offline")) AmberWarn else MutedText,
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
 
                             CollapsibleSection("Advanced Hinge & Eye Tracking", showAdvancedHinge, { showAdvancedHinge = !showAdvancedHinge }) {
@@ -1545,6 +1567,225 @@ private fun QuickPillButton(
         Icon(icon, contentDescription = label, tint = if (active) Color.White else CyanGlow, modifier = Modifier.size(14.dp))
         Spacer(Modifier.width(4.dp))
         Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun HingeSweetSpotGuideOverlay(
+    hinge: HingeState,
+    showDrawer: Boolean
+) {
+    val haptic = LocalHapticFeedback.current
+    val inSweetSpot = hinge.isInHoloSweetSpot
+    val proximity = hinge.sweetSpotProximity
+    val isFolding = hinge.angleDegrees < 176f
+
+    var guideVisible by remember { mutableStateOf(false) }
+    var lastAngle by remember { mutableStateOf(hinge.angleDegrees) }
+    var wasInSweetSpot by remember { mutableStateOf(false) }
+    var lockPulseKey by remember { mutableIntStateOf(0) }
+
+    // Wake up smoothly whenever the user folds/unfolds (or moves the Hinge Simulator), then auto-fade once settled.
+    LaunchedEffect(hinge.angleDegrees, inSweetSpot) {
+        val moved = abs(hinge.angleDegrees - lastAngle) > 0.8f
+        val enteredSweetSpot = inSweetSpot && !wasInSweetSpot
+        lastAngle = hinge.angleDegrees
+        wasInSweetSpot = inSweetSpot
+
+        if (enteredSweetSpot) {
+            lockPulseKey++
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        if (moved || enteredSweetSpot) {
+            if (isFolding || enteredSweetSpot) {
+                guideVisible = true
+                delay(if (inSweetSpot) 1750L else 1050L)
+                guideVisible = false
+            } else {
+                guideVisible = false
+            }
+        }
+    }
+
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (guideVisible && isFolding) 1f else 0f,
+        animationSpec = tween(durationMillis = if (guideVisible) 240 else 650),
+        label = "hinge_guide_alpha"
+    )
+    val smoothProximity by animateFloatAsState(
+        targetValue = proximity,
+        animationSpec = spring(stiffness = Spring.StiffnessLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "hinge_smooth_prox"
+    )
+    val lockWave = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(lockPulseKey) {
+        if (lockPulseKey > 0) {
+            lockWave.snapTo(0f)
+            lockWave.animateTo(1f, animationSpec = tween(durationMillis = 880))
+        }
+    }
+
+    if (overlayAlpha <= 0.01f) return
+
+    val infinite = rememberInfiniteTransition(label = "low_gray_shimmer")
+    val breathe by infinite.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "low_gray_breathe"
+    )
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val hingeY = h * hinge.splitRatio
+            val a = overlayAlpha
+
+            // 1. Soft OLED-friendly low-gray ambient wash that rises smoothly as you fold toward the sweet spot
+            val washAlpha = (0.04f + 0.16f * smoothProximity) * a
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF1A2029).copy(alpha = washAlpha * 0.55f),
+                        Color(0xFF2C3440).copy(alpha = washAlpha),
+                        Color(0xFF1A2029).copy(alpha = washAlpha * 0.55f)
+                    )
+                )
+            )
+
+            // 2. Two converging low-gray light ribbons sweeping from top & bottom edges into the hinge crease
+            val travel = 1f - smoothProximity
+            val ribbonHalfH = (h * (0.055f + 0.035f * (1f - travel))).coerceAtLeast(24f)
+            val topRibbonY = hingeY - travel * (hingeY * 0.88f)
+            val botRibbonY = hingeY + travel * ((h - hingeY) * 0.88f)
+            val ribbonColor = if (inSweetSpot) Color(0xFFCBD5E1) else Color(0xFF64748B)
+            val ribbonPeakAlpha = (if (inSweetSpot) 0.34f * breathe else (0.14f + 0.16f * smoothProximity)) * a
+
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        ribbonColor.copy(alpha = ribbonPeakAlpha),
+                        Color.Transparent
+                    ),
+                    startY = topRibbonY - ribbonHalfH,
+                    endY = topRibbonY + ribbonHalfH
+                ),
+                topLeft = Offset(0f, topRibbonY - ribbonHalfH),
+                size = Size(w, ribbonHalfH * 2f)
+            )
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        ribbonColor.copy(alpha = ribbonPeakAlpha),
+                        Color.Transparent
+                    ),
+                    startY = botRibbonY - ribbonHalfH,
+                    endY = botRibbonY + ribbonHalfH
+                ),
+                topLeft = Offset(0f, botRibbonY - ribbonHalfH),
+                size = Size(w, ribbonHalfH * 2f)
+            )
+
+            // 3. Subtle low-gray center crease alignment beam
+            val seamAlpha = (if (inSweetSpot) 0.65f * breathe else 0.18f + 0.28f * smoothProximity) * a
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color(0xFF94A3B8).copy(alpha = seamAlpha),
+                        Color(0xFFE2E8F0).copy(alpha = seamAlpha),
+                        Color(0xFF94A3B8).copy(alpha = seamAlpha),
+                        Color.Transparent
+                    )
+                ),
+                start = Offset(w * 0.06f, hingeY),
+                end = Offset(w * 0.94f, hingeY),
+                strokeWidth = if (inSweetSpot) 3.5f else 2f
+            )
+
+            // 4. Attention-grabbing lock-in ripple wave + soft silver-gray perimeter frame inside the 3% sweet spot
+            val wave = lockWave.value
+            if (wave < 0.99f) {
+                val waveAlpha = (1f - wave) * 0.42f * a
+                val spread = wave * (h * 0.46f)
+                drawLine(
+                    color = Color(0xFFCBD5E1).copy(alpha = waveAlpha),
+                    start = Offset(w * 0.04f, (hingeY - spread).coerceAtLeast(0f)),
+                    end = Offset(w * 0.96f, (hingeY - spread).coerceAtLeast(0f)),
+                    strokeWidth = 4f * (1f - wave) + 1f
+                )
+                drawLine(
+                    color = Color(0xFFCBD5E1).copy(alpha = waveAlpha),
+                    start = Offset(w * 0.04f, (hingeY + spread).coerceAtMost(h)),
+                    end = Offset(w * 0.96f, (hingeY + spread).coerceAtMost(h)),
+                    strokeWidth = 4f * (1f - wave) + 1f
+                )
+            }
+
+            val frameAlpha = (if (inSweetSpot) 0.42f * breathe else 0.14f * smoothProximity) * a
+            if (frameAlpha > 0.01f) {
+                val pad = 10f
+                drawRoundRect(
+                    color = Color(0xFF94A3B8).copy(alpha = frameAlpha),
+                    topLeft = Offset(pad, pad),
+                    size = Size(w - pad * 2f, h - pad * 2f),
+                    cornerRadius = CornerRadius(38f, 38f),
+                    style = Stroke(width = if (inSweetSpot) 3.5f else 2f)
+                )
+            }
+        }
+
+        // Minimal floating low-gray angle pill (strictly upper half, auto-hides with overlayAlpha)
+        if (!showDrawer) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 54.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF14181F).copy(alpha = 0.82f * overlayAlpha))
+                    .border(
+                        width = 1.dp,
+                        color = (if (inSweetSpot) Color(0xFFCBD5E1) else Color(0xFF64748B)).copy(alpha = 0.72f * overlayAlpha),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = if (inSweetSpot) {
+                        "3D HOLO SWEET SPOT • ${hinge.angleDegrees.toInt()}°"
+                    } else {
+                        "FOLD TO 3D SWEET SPOT • ${hinge.angleDegrees.toInt()}° → 115°"
+                    },
+                    color = (if (inSweetSpot) Color(0xFFF1F5F9) else Color(0xFFCBD5E1)).copy(alpha = overlayAlpha),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp
+                )
+                Box(
+                    modifier = Modifier
+                        .width(136.dp)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF334155).copy(alpha = 0.65f * overlayAlpha))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(smoothProximity.coerceIn(0.06f, 1f))
+                            .clip(RoundedCornerShape(2.dp))
+                            .background((if (inSweetSpot) Color(0xFFE2E8F0) else Color(0xFF94A3B8)).copy(alpha = overlayAlpha))
+                    )
+                }
+            }
+        }
     }
 }
 

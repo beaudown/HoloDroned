@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val Context.calibrationStore by preferencesDataStore(name = "holodroned_calibration")
 
@@ -29,9 +30,29 @@ data class HingeState(
     val isHorizontalHinge: Boolean = true,
     val hasFoldingFeature: Boolean = false,
     val isHalfOpened: Boolean = false,
+    val isSeparating: Boolean = false,
+    val hingeBoundsLeft: Int = 0,
+    val hingeBoundsTop: Int = 0,
+    val hingeBoundsRight: Int = 0,
+    val hingeBoundsBottom: Int = 0,
+    val windowWidthPx: Int = 0,
+    val windowHeightPx: Int = 0,
     val presentation: Presentation = Presentation.FLAT_NORMAL,
     val simulatedAngle: Float? = null
-)
+) {
+    /** True when folded within the 3% degree margin (+/-5.4 deg of 180 deg) around the ideal 115 deg holographic stage angle. */
+    val isInHoloSweetSpot: Boolean
+        get() = abs(angleDegrees - HingeController.HOLO_SWEET_SPOT_DEG) <= HingeController.HOLO_SWEET_SPOT_MARGIN_DEG
+
+    /** Smooth 0..1 proximity curve rising from unfolded (180 deg) into the 115 deg +/- 5.4 deg holographic sweet spot. */
+    val sweetSpotProximity: Float
+        get() {
+            val d = abs(angleDegrees - HingeController.HOLO_SWEET_SPOT_DEG)
+            if (d <= HingeController.HOLO_SWEET_SPOT_MARGIN_DEG) return 1f
+            val span = (180f - HingeController.HOLO_SWEET_SPOT_DEG - HingeController.HOLO_SWEET_SPOT_MARGIN_DEG).coerceAtLeast(1f)
+            return (1f - ((d - HingeController.HOLO_SWEET_SPOT_MARGIN_DEG) / span)).coerceIn(0f, 1f)
+        }
+}
 
 class HingeController(
     private val activity: Activity,
@@ -44,6 +65,10 @@ class HingeController(
         const val FLAT_ENTER_DEG = 165f
         /** Folding to <= 156 deg re-enters dual-plane 3D Holo Stage mode (hysteresis prevents flicker). */
         const val STAGE_REENTER_DEG = 156f
+        /** Ideal dual-plane holographic tabletop angle. */
+        const val HOLO_SWEET_SPOT_DEG = 115f
+        /** Exact 3% margin of 180 deg fold travel (+/-5.4 deg -> 109.6..120.4 deg). */
+        const val HOLO_SWEET_SPOT_MARGIN_DEG = 5.4f
     }
 
     private val sensorManager = activity.getSystemService(Context.SENSOR_SERVICE) as SensorManager
@@ -100,9 +125,10 @@ class HingeController(
                     val feature = info.displayFeatures.filterIsInstance<FoldingFeature>().firstOrNull()
                     val bounds = WindowMetricsCalculator.getOrCreate().computeCurrentWindowMetrics(activity).bounds
                     val isHorizontal = feature?.orientation != FoldingFeature.Orientation.VERTICAL
-                    val ratio = if (feature != null && !feature.bounds.isEmpty) {
-                        if (isHorizontal && bounds.height() > 0) feature.bounds.centerY().toFloat() / bounds.height()
-                        else if (!isHorizontal && bounds.width() > 0) feature.bounds.centerX().toFloat() / bounds.width()
+                    val fb = feature?.bounds
+                    val ratio = if (fb != null && !fb.isEmpty) {
+                        if (isHorizontal && bounds.height() > 0) fb.centerY().toFloat() / bounds.height()
+                        else if (!isHorizontal && bounds.width() > 0) fb.centerX().toFloat() / bounds.width()
                         else 0.50f
                     } else 0.50f
                     rawSplitRatio = ratio
@@ -110,7 +136,20 @@ class HingeController(
                     if (!hasSensorSample) {
                         smoothedAngle = if (featureHalfOpened) 118f else 180f
                     }
-                    updateSplit(ratio, _state.value.calibrationOffset, isHorizontal, feature != null, featureHalfOpened)
+                    updateSplit(
+                        raw = ratio,
+                        offset = _state.value.calibrationOffset,
+                        isHorizontal = isHorizontal,
+                        hasFeature = feature != null,
+                        halfOpened = featureHalfOpened,
+                        isSeparating = feature?.isSeparating == true,
+                        hbLeft = fb?.left ?: 0,
+                        hbTop = fb?.top ?: 0,
+                        hbRight = fb?.right ?: 0,
+                        hbBottom = fb?.bottom ?: 0,
+                        winW = bounds.width(),
+                        winH = bounds.height()
+                    )
                 }
         }
     }
@@ -120,7 +159,14 @@ class HingeController(
         offset: Float,
         isHorizontal: Boolean,
         hasFeature: Boolean,
-        halfOpened: Boolean
+        halfOpened: Boolean,
+        isSeparating: Boolean = _state.value.isSeparating,
+        hbLeft: Int = _state.value.hingeBoundsLeft,
+        hbTop: Int = _state.value.hingeBoundsTop,
+        hbRight: Int = _state.value.hingeBoundsRight,
+        hbBottom: Int = _state.value.hingeBoundsBottom,
+        winW: Int = _state.value.windowWidthPx,
+        winH: Int = _state.value.windowHeightPx
     ) {
         val s = _state.value
         val angle = s.simulatedAngle ?: smoothedAngle
@@ -138,6 +184,13 @@ class HingeController(
             isHorizontalHinge = isHorizontal,
             hasFoldingFeature = hasFeature,
             isHalfOpened = halfOpened,
+            isSeparating = isSeparating,
+            hingeBoundsLeft = hbLeft,
+            hingeBoundsTop = hbTop,
+            hingeBoundsRight = hbRight,
+            hingeBoundsBottom = hbBottom,
+            windowWidthPx = winW,
+            windowHeightPx = winH,
             presentation = nextPres
         )
     }

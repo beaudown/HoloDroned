@@ -44,6 +44,7 @@ import com.holodroned.app.core.Vec2
 import com.holodroned.app.core.Vec3
 import com.holodroned.app.core.ViewerTracker
 import com.holodroned.app.fold.HingeState
+import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import kotlin.math.PI
@@ -246,7 +247,8 @@ class HoloRenderer(
     private var listenFxWasActive: Boolean = true
 
     private val tempMat = FloatArray(16)
-    private val neutralEye = Vec3(0f, 0.22f, 0.46f)
+    private var calibratedNeutralEyeZ: Float = 0.46f
+    private val neutralEye: Vec3 get() = Vec3(0f, 0.22f, calibratedNeutralEyeZ)
     private var lastFrameNanos: Long = 0L
     private var beatPhase: Float = 0f
     private var turntableAngle: Float = 0f
@@ -254,6 +256,8 @@ class HoloRenderer(
     private var running: Boolean = false
     private var screenWidthMeters: Float = 0.1541f
     private var screenHeightMeters: Float = 0.1163f
+    @Volatile var calibratedScreenWidthMeters: Float? = null; private set
+    @Volatile var calibratedScreenHeightMeters: Float? = null; private set
 
     private val vibrator = (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
     private val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -793,6 +797,17 @@ class HoloRenderer(
         } else null
     }
 
+    fun applyCalibrationProfile(widthMeters: Float?, heightMeters: Float?, neutralEyeZ: Float?) {
+        calibratedScreenWidthMeters = widthMeters?.takeIf { it in 0.05f..0.40f }
+        calibratedScreenHeightMeters = heightMeters?.takeIf { it in 0.05f..0.40f }
+        if (neutralEyeZ != null && neutralEyeZ in 0.20f..0.95f) {
+            calibratedNeutralEyeZ = neutralEyeZ
+        }
+    }
+
+    fun effectiveScreenWidthMeters(): Float = calibratedScreenWidthMeters ?: screenWidthMeters
+    fun effectiveScreenHeightMeters(): Float = calibratedScreenHeightMeters ?: screenHeightMeters
+
     fun buildScreenCalibrationReport(): JSONObject {
         val dm = context.resources.displayMetrics
         val hinge = hingeStateProvider()
@@ -800,17 +815,27 @@ class HoloRenderer(
             put("device_model", Build.MODEL ?: "Android")
             put("surface_w_px", lastSurfaceW)
             put("surface_h_px", lastSurfaceH)
+            put("window_w_px", hinge.windowWidthPx)
+            put("window_h_px", hinge.windowHeightPx)
             put("display_w_px", dm.widthPixels)
             put("display_h_px", dm.heightPixels)
             put("xdpi", dm.xdpi.toDouble())
             put("ydpi", dm.ydpi.toDouble())
             put("density", dm.density.toDouble())
-            put("screen_width_m", screenWidthMeters.toDouble())
-            put("screen_height_m", screenHeightMeters.toDouble())
+            put("screen_width_m", effectiveScreenWidthMeters().toDouble())
+            put("screen_height_m", effectiveScreenHeightMeters().toDouble())
+            put("raw_display_width_m", screenWidthMeters.toDouble())
+            put("raw_display_height_m", screenHeightMeters.toDouble())
+            put("calibrated_override_active", calibratedScreenWidthMeters != null || calibratedScreenHeightMeters != null)
+            put("neutral_eye_z_m", calibratedNeutralEyeZ.toDouble())
             put("hinge_angle_deg", hinge.angleDegrees.toDouble())
             put("split_ratio", hinge.splitRatio.toDouble())
             put("calibration_offset", hinge.calibrationOffset.toDouble())
             put("split_px", lastSplitPx)
+            put("has_folding_feature", hinge.hasFoldingFeature)
+            put("hinge_separating", hinge.isSeparating)
+            put("hinge_orientation", if (hinge.isHorizontalHinge) "horizontal" else "vertical")
+            put("hinge_bounds_px", JSONArray(listOf(hinge.hingeBoundsLeft, hinge.hingeBoundsTop, hinge.hingeBoundsRight, hinge.hingeBoundsBottom)))
             put("posture", hinge.presentation.name.lowercase())
             put("eye_x_m", lastEye.x.toDouble())
             put("eye_y_m", lastEye.y.toDouble())
@@ -1030,14 +1055,16 @@ class HoloRenderer(
         lastSurfaceW = wPx
         lastSurfaceH = hPx
 
+        val effW = effectiveScreenWidthMeters()
+        val effH = effectiveScreenHeightMeters()
         val surfaces = if (hinge.presentation == Presentation.STAGE) {
             DisplayLayout.stage(
                 hinge.angleDegrees,
-                Vec2(screenWidthMeters, screenHeightMeters * hinge.splitRatio),
-                Vec2(screenWidthMeters, screenHeightMeters * (1f - hinge.splitRatio))
+                Vec2(effW, effH * hinge.splitRatio),
+                Vec2(effW, effH * (1f - hinge.splitRatio))
             )
         } else {
-            DisplayLayout.window(Vec2(screenWidthMeters, screenHeightMeters), hinge.presentation)
+            DisplayLayout.window(Vec2(effW, effH), hinge.presentation)
         }
 
         val rawCamEye = viewerTracker.primaryEye()
